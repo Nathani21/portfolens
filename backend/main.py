@@ -64,8 +64,24 @@ def get_dashboard():
     """A2UI messages that draw the demo portfolio dashboard.
 
     Holdings without a price still appear in the "missing" note, not as an error.
+    Holdings without history get an empty sparkline.
     """
     holdings = list(DEMO_HOLDINGS)
     found, _errors = prices.quotes([h.ticker for h in holdings])
     summary = portfolio_summary(holdings, found)
-    return {"messages": create_dashboard_messages(summary, PRICE_MODE)}
+    return {"messages": create_dashboard_messages(summary, PRICE_MODE, closes_by_ticker(holdings))}
+
+
+def closes_by_ticker(holdings, days=30):
+    """Daily closes for each holding's sparkline. A ticker whose history fails is skipped.
+
+    In live mode this is one Massive call per ticker, cached for 12 hours.
+    """
+    closes = {}
+    for holding in holdings:
+        try:
+            bars = prices.history(holding.ticker, days)
+        except PriceError:
+            continue
+        closes[holding.ticker] = [bar["close"] for bar in bars]
+    return closes

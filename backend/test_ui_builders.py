@@ -13,7 +13,9 @@ from ui_builders import (
     format_money,
     format_pct,
     format_shares,
+    format_sparkline,
     format_weight,
+    history_trend,
     trend,
     update_dashboard_message,
 )
@@ -83,6 +85,19 @@ def test_format_weight(pct, expected):
     assert format_weight(pct) == expected
 
 
+def test_format_sparkline():
+    assert format_sparkline([228.1, 229.456]) == "228.10,229.46"
+    assert format_sparkline([]) == ""
+
+
+@pytest.mark.parametrize(
+    "closes, expected",
+    [([1, 2], "up"), ([2, 1], "down"), ([2, 2], "flat"), ([5], "flat"), ([], "flat")],
+)
+def test_history_trend(closes, expected):
+    assert history_trend(closes) == expected
+
+
 # --- data model ---
 
 def test_data_model_totals_and_positions():
@@ -102,6 +117,9 @@ def test_data_model_totals_and_positions():
         "day": "-$60.00 (-2.44%)",
         "day_trend": "down",
         "weight": "54.55% of portfolio",
+        "weight_pct": "54.55",
+        "sparkline": "",
+        "sparkline_trend": "flat",
     }
 
 
@@ -109,6 +127,14 @@ def test_data_model_notes():
     assert dashboard_data_model(SUMMARY, "demo")["mode_note"].startswith("Demo prices")
     assert dashboard_data_model(SUMMARY, "live")["mode_note"] == "Live prices"
     assert dashboard_data_model(SUMMARY, "demo")["missing_note"] == "No price for TSLA"
+
+
+def test_data_model_sparklines_from_history():
+    model = dashboard_data_model(SUMMARY, "demo", history={"AAPL": [190.0, 195.5, 200.0]})
+    by_ticker = {p["ticker"]: p for p in model["positions"]}
+    assert by_ticker["AAPL"]["sparkline"] == "190.00,195.50,200.00"
+    assert by_ticker["AAPL"]["sparkline_trend"] == "up"
+    assert by_ticker["MSFT"]["sparkline"] == ""  # no history for MSFT
 
 
 def test_data_model_no_missing():
@@ -153,9 +179,10 @@ def test_only_catalog_text_variants_are_used():
     assert variants <= {"caption", "body"}
 
 
-def test_no_layout_weight_used_for_emphasis():
-    """Regression: `weight` is flex-grow, not font weight, so the layout doesn't set it."""
-    assert all("weight" not in c for c in dashboard_components())
+def test_layout_weight_only_on_the_sparkline():
+    """Regression: `weight` is flex-grow, not font weight; only the sparkline uses it."""
+    weighted = [c["id"] for c in dashboard_components() if "weight" in c]
+    assert weighted == ["position_spark"]
 
 
 def test_titles_use_markdown_bold():
@@ -178,6 +205,14 @@ def test_changes_use_the_change_component():
     for component_id in ("kpi_day_value", "kpi_pnl_value", "position_day"):
         assert by_id[component_id]["component"] == "Change"
     assert by_id["position_day"]["trend"] == {"@path": "day_trend"}
+
+
+def test_holding_rows_have_sparkline_and_allocation_bar():
+    by_id = component_by_id(dashboard_components())
+    assert by_id["position_spark"]["component"] == "Sparkline"
+    assert by_id["position_spark"]["weight"] == 1  # flex-grow inside the row
+    assert "position_spark" in by_id["position_row"]["children"]
+    assert by_id["position_allocation"]["percent"] == {"@path": "weight_pct"}
 
 
 def test_holdings_use_a_template_over_positions():

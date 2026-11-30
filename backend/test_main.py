@@ -96,3 +96,21 @@ def test_dashboard(client):
     assert model["mode_note"].startswith("Demo prices")
     assert len(model["positions"]) == 5
     assert model["missing_note"] == ""
+    sparklines = [p["sparkline"] for p in model["positions"]]
+    assert all(sparklines)  # demo history for every holding
+    assert all(s.count(",") >= 10 for s in sparklines)
+
+
+def test_dashboard_skips_failing_history(client, monkeypatch):
+    class Broken:
+        """A history source that always fails."""
+
+        def history(self, ticker, days):
+            """Always raise PriceError."""
+            raise PriceError("The price service is busy. Try again in a minute.")
+
+    monkeypatch.setattr(main, "prices", PriceService(FakePrices(), Broken()))
+    response = client.get("/dashboard")
+    assert response.status_code == 200
+    model = response.json()["messages"][0]["createSurface"]["dataModel"]
+    assert all(p["sparkline"] == "" for p in model["positions"])
