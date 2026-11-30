@@ -194,6 +194,14 @@ DEMO_QUOTES = {
 }
 
 
+def _phase(ticker):
+    """A per-ticker offset for the demo wobble, so different tickers get different shapes.
+
+    Based on the letters, not the length: NVDA and MSFT are both 4 letters long.
+    """
+    return sum(ord(ch) for ch in ticker) % 100 / 10
+
+
 class FakePrices:
     """Deterministic made-up prices for demo mode and tests. No network."""
 
@@ -223,7 +231,7 @@ class FakePrices:
         for i, day in enumerate(weekdays, start=1):
             progress = i / len(weekdays)
             trend = 0.92 + 0.08 * progress
-            wobble = 0.015 * math.sin(i * 1.3 + len(ticker)) * (1 - progress)
+            wobble = 0.015 * math.sin(i * 1.3 + _phase(ticker)) * (1 - progress)
             close = round(prev_close * (trend + wobble), 2)
             bars.append({"date": day.isoformat(), "close": close})
         return bars

@@ -219,6 +219,19 @@ def test_fake_history_weekdays_only_and_ends_at_prev_close():
     assert bars[-1]["close"] == pytest.approx(228.90)
 
 
+def test_fake_history_shapes_differ_between_tickers():
+    """Regression: same-length tickers (NVDA, MSFT) used to get identical shapes."""
+    fake = FakePrices(today=lambda: TODAY)
+
+    def shape(ticker):
+        """Closes scaled by the previous close, so only the shape is compared."""
+        prev_close = fake.quote(ticker).prev_close
+        return [round(b["close"] / prev_close, 4) for b in fake.history(ticker, 30)]
+
+    shapes = {ticker: tuple(shape(ticker)) for ticker in ("AAPL", "MSFT", "NVDA", "GOOGL", "AMZN")}
+    assert len(set(shapes.values())) == 5
+
+
 # --- TTLCache ---
 
 def test_cache_hit_then_expiry():
