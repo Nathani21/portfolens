@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { A2uiSurface, MarkdownContext } from "@a2ui/react";
 import { renderMarkdown } from "@a2ui/markdown-it";
 import { MessageProcessor } from "@a2ui/web_core";
-import { basicCatalog } from "@a2ui/web_core/catalogs/basic/v1";
+import { portfolensCatalog } from "./catalog";
 
 type LoadState =
   | { kind: "loading" }
@@ -17,7 +17,7 @@ type LoadState =
  * The backend only describes the UI; @a2ui/react draws it with the basic catalog.
  */
 export default function Dashboard() {
-  const [processor] = useState(() => new MessageProcessor([basicCatalog]));
+  const [processor] = useState(() => new MessageProcessor([portfolensCatalog]));
   const [surfaces, setSurfaces] = useState(() =>
     Array.from(processor.model.surfacesMap.values()),
   );

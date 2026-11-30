@@ -4,7 +4,7 @@ import pytest
 
 from portfolio import Holding, Quote, portfolio_summary
 from ui_builders import (
-    BASIC_CATALOG_ID,
+    PORTFOLENS_CATALOG_ID,
     check_components,
     create_dashboard_messages,
     dashboard_components,
@@ -13,6 +13,8 @@ from ui_builders import (
     format_money,
     format_pct,
     format_shares,
+    format_weight,
+    trend,
     update_dashboard_message,
 )
 
@@ -71,6 +73,16 @@ def test_format_shares(shares, expected):
     assert format_shares(shares) == expected
 
 
+@pytest.mark.parametrize("amount, expected", [(0.01, "up"), (-0.01, "down"), (0, "flat")])
+def test_trend(amount, expected):
+    assert trend(amount) == expected
+
+
+@pytest.mark.parametrize("pct, expected", [(54.5454, "54.55% of portfolio"), (None, "—")])
+def test_format_weight(pct, expected):
+    assert format_weight(pct) == expected
+
+
 # --- data model ---
 
 def test_data_model_totals_and_positions():
@@ -78,7 +90,9 @@ def test_data_model_totals_and_positions():
     assert model["totals"] == {
         "value": "$4,400.00",
         "day": "+$40.00 (+0.92%)",
+        "day_trend": "up",
         "pnl": "+$1,400.00 (+46.67%)",
+        "pnl_trend": "up",
     }
     assert [p["ticker"] for p in model["positions"]] == ["MSFT", "AAPL"]
     assert model["positions"][0] == {
@@ -86,7 +100,8 @@ def test_data_model_totals_and_positions():
         "shares": "6 shares",
         "value": "$2,400.00",
         "day": "-$60.00 (-2.44%)",
-        "weight": "54.55%",
+        "day_trend": "down",
+        "weight": "54.55% of portfolio",
     }
 
 
@@ -158,6 +173,13 @@ def test_check_components_allows_weight_inside_row():
     )
 
 
+def test_changes_use_the_change_component():
+    by_id = component_by_id(dashboard_components())
+    for component_id in ("kpi_day_value", "kpi_pnl_value", "position_day"):
+        assert by_id[component_id]["component"] == "Change"
+    assert by_id["position_day"]["trend"] == {"@path": "day_trend"}
+
+
 def test_holdings_use_a_template_over_positions():
     holdings = component_by_id(dashboard_components())["holdings"]
     assert holdings["children"] == {"path": "/positions", "componentId": "position_row"}
@@ -172,7 +194,7 @@ def test_create_dashboard_messages():
     assert message["version"] == "1.0"
     surface = message["createSurface"]
     assert surface["surfaceId"] == "portfolio_dashboard"
-    assert surface["catalogId"] == BASIC_CATALOG_ID
+    assert surface["catalogId"] == PORTFOLENS_CATALOG_ID
     assert surface["dataModel"]["totals"]["value"] == "$4,400.00"
     assert set(message) == {"version", "createSurface"}  # exactly one message key
 
