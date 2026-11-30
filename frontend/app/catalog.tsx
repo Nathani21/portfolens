@@ -43,6 +43,8 @@ function parsePoints(points: string | undefined): number[] {
   if (!points) return [];
   return points
     .split(",")
+    .map((token) => token.trim())
+    .filter((token) => token !== "")
     .map(Number)
     .filter((n) => Number.isFinite(n));
 }
