@@ -195,11 +195,13 @@ DEMO_QUOTES = {
 
 
 def _phase(ticker):
-    """A per-ticker offset for the demo wobble, so different tickers get different shapes.
+    """A per-ticker offset for the demo wobble, so each demo ticker gets its own shape.
 
-    Based on the letters, not the length: NVDA and MSFT are both 4 letters long.
+    The demo tickers are spread evenly around the sine wave. (Ticker length
+    or letter sums gave some tickers the same shape.)
     """
-    return sum(ord(ch) for ch in ticker) % 100 / 10
+    tickers = list(DEMO_QUOTES)
+    return tickers.index(ticker) * 2 * math.pi / len(tickers)
 
 
 class FakePrices:

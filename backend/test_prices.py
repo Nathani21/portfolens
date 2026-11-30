@@ -220,16 +220,24 @@ def test_fake_history_weekdays_only_and_ends_at_prev_close():
 
 
 def test_fake_history_shapes_differ_between_tickers():
-    """Regression: same-length tickers (NVDA, MSFT) used to get identical shapes."""
+    """Regression: same-length tickers (AAPL, MSFT, NVDA, AMZN) used to get the same shape.
+
+    Rounding closes to cents makes identical shapes differ by ~0.0001, so the
+    test needs a real gap between every pair, not just "not exactly equal".
+    """
     fake = FakePrices(today=lambda: TODAY)
 
     def shape(ticker):
         """Closes scaled by the previous close, so only the shape is compared."""
         prev_close = fake.quote(ticker).prev_close
-        return [round(b["close"] / prev_close, 4) for b in fake.history(ticker, 30)]
+        return [b["close"] / prev_close for b in fake.history(ticker, 30)]
 
-    shapes = {ticker: tuple(shape(ticker)) for ticker in ("AAPL", "MSFT", "NVDA", "GOOGL", "AMZN")}
-    assert len(set(shapes.values())) == 5
+    tickers = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN"]
+    shapes = {ticker: shape(ticker) for ticker in tickers}
+    for i, first in enumerate(tickers):
+        for second in tickers[i + 1:]:
+            gap = max(abs(a - b) for a, b in zip(shapes[first], shapes[second], strict=True))
+            assert gap > 0.002, f"{first} and {second} have the same shape"
 
 
 # --- TTLCache ---
