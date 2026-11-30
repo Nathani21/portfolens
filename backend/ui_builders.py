@@ -11,10 +11,13 @@ import re
 
 A2UI_VERSION = "1.0"
 BASIC_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
+# Our own catalog: the basic components we use plus Portfolens components.
+# It's an identifier, not a URL anyone fetches; the frontend registers the same id.
+PORTFOLENS_CATALOG_ID = "https://github.com/Nathani21/portfolens/catalogs/v1"
 DEFAULT_SURFACE_ID = "portfolio_dashboard"
 
 # Components from the basic catalog that our layouts use.
-KNOWN_COMPONENTS = {"Text", "Row", "Column", "Card", "Divider", "List"}
+KNOWN_COMPONENTS = {"Text", "Row", "Column", "Card", "Divider", "List", "Change"}
 
 # Enum values allowed by the v1.0 basic catalog (checked against catalog.json).
 # v1.0 Text has no heading variants. Titles use Markdown bold instead, which
@@ -62,6 +65,22 @@ def format_change(amount, pct):
     return f"{format_signed_money(amount)} ({format_pct(pct)})"
 
 
+def trend(amount):
+    """"up", "down" or "flat", so the Change component can colour a number."""
+    if amount > 0:
+        return "up"
+    if amount < 0:
+        return "down"
+    return "flat"
+
+
+def format_weight(pct):
+    """54.545 -> "54.55% of portfolio"; None -> "—"."""
+    if pct is None:
+        return "—"
+    return f"{pct:.2f}% of portfolio"
+
+
 def format_shares(shares):
     """10.0 -> "10 shares", 1.5 -> "1.5 shares", 1.0 -> "1 share"."""
     text = f"{shares:g}"
@@ -83,7 +102,9 @@ def dashboard_data_model(summary, mode):
         "totals": {
             "value": format_money(summary["total_value"]),
             "day": format_change(summary["day_change"], summary["day_change_pct"]),
+            "day_trend": trend(summary["day_change"]),
             "pnl": format_change(summary["pnl"], summary["pnl_pct"]),
+            "pnl_trend": trend(summary["pnl"]),
         },
         "positions": [
             {
@@ -91,7 +112,8 @@ def dashboard_data_model(summary, mode):
                 "shares": format_shares(p["shares"]),
                 "value": format_money(p["value"]),
                 "day": format_change(p["day_change"], p["day_change_pct"]),
-                "weight": format_pct(p["weight_pct"]).lstrip("+"),
+                "day_trend": trend(p["day_change"]),
+                "weight": format_weight(p["weight_pct"]),
             }
             for p in summary["positions"]
         ],
@@ -117,8 +139,18 @@ def _bind(path):
     return {"@path": path}
 
 
-def _kpi_card(name, label, path):
-    """A Card with a caption label above a bound value. Returns 4 components."""
+def _change(component_id, text_path, trend_path):
+    """A Portfolens Change component: a number coloured by its trend."""
+    return {
+        "id": component_id,
+        "component": "Change",
+        "text": _bind(text_path),
+        "trend": _bind(trend_path),
+    }
+
+
+def _kpi_card(name, label, value):
+    """A Card with a caption label above `value` (a component). Returns 4 components."""
     return [
         {"id": f"kpi_{name}", "component": "Card", "child": f"kpi_{name}_body"},
         {
@@ -127,7 +159,7 @@ def _kpi_card(name, label, path):
             "children": [f"kpi_{name}_label", f"kpi_{name}_value"],
         },
         _text(f"kpi_{name}_label", label, "caption"),
-        _text(f"kpi_{name}_value", _bind(path)),
+        {**value, "id": f"kpi_{name}_value"},
     ]
 
 
@@ -152,9 +184,11 @@ def dashboard_components():
             "children": ["kpi_value", "kpi_day", "kpi_pnl"],
             "justify": "spaceBetween",
         },
-        *_kpi_card("value", "Total value", "/totals/value"),
-        *_kpi_card("day", "Today", "/totals/day"),
-        *_kpi_card("pnl", "Total gain/loss", "/totals/pnl"),
+        *_kpi_card("value", "Total value", _text("_", _bind("/totals/value"))),
+        *_kpi_card("day", "Today", _change("_", "/totals/day", "/totals/day_trend")),
+        *_kpi_card(
+            "pnl", "Total gain/loss", _change("_", "/totals/pnl", "/totals/pnl_trend")
+        ),
         _text("holdings_title", "**Holdings**"),
         {
             "id": "holdings",
@@ -182,7 +216,7 @@ def dashboard_components():
             "align": "end",
         },
         _text("position_value", _bind("value")),
-        _text("position_day", _bind("day"), "caption"),
+        _change("position_day", "day", "day_trend"),
         _text("position_weight", _bind("weight"), "caption"),
         _text("missing", _bind("/missing_note"), "caption"),
     ]
@@ -199,7 +233,7 @@ def create_dashboard_messages(summary, mode, surface_id=DEFAULT_SURFACE_ID):
             "version": A2UI_VERSION,
             "createSurface": {
                 "surfaceId": surface_id,
-                "catalogId": BASIC_CATALOG_ID,
+                "catalogId": PORTFOLENS_CATALOG_ID,
                 "components": components,
                 "dataModel": dashboard_data_model(summary, mode),
             },
