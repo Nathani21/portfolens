@@ -3,7 +3,8 @@
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 
-from agent import clean_question, make_planner_client, plan_answer
+from agent import clean_question, plan_answer
+from llm import make_planner_client
 from portfolio import DEMO_HOLDINGS, portfolio_summary
 from prices import (
     InvalidTicker,

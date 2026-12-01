@@ -4,11 +4,12 @@ Gemini only chooses WHICH sections to show and writes a short title and
 one-sentence summary. It never writes numbers: every figure on screen comes
 from our own code, and a summary containing digits is dropped. If Gemini
 fails or returns something we can't use, the default dashboard is shown.
+
+Pure logic: the Gemini network client lives in llm.py and is passed in.
 """
 
 import copy
 import json
-import os
 import re
 
 SECTION_KINDS = ("kpis", "holdings", "movers", "focus")
@@ -212,36 +213,3 @@ def plan_answer(question, positions, client):
     except PlanError as error:
         return fallback_plan(), f"{error} Here's the full dashboard instead."
     return plan, None
-
-
-class GeminiClient:
-    """Calls Gemini with structured output. The model id comes from the environment."""
-
-    def __init__(self, api_key, model):
-        """Create the SDK client. Imported here so demo mode and tests don't need it."""
-        from google import genai
-
-        self._client = genai.Client(api_key=api_key)
-        self._model = model
-
-    def generate(self, prompt, schema):
-        """Return Gemini's reply text, which the schema keeps as JSON."""
-        response = self._client.models.generate_content(
-            model=self._model,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json",
-                "response_json_schema": schema,
-            },
-        )
-        return response.text
-
-
-def make_planner_client(env=None):
-    """A GeminiClient when GEMINI_API_KEY and GEMINI_MODEL are both set, else None."""
-    env = os.environ if env is None else env
-    api_key = env.get("GEMINI_API_KEY", "").strip()
-    model = env.get("GEMINI_MODEL", "").strip()
-    if api_key and model:
-        return GeminiClient(api_key, model)
-    return None

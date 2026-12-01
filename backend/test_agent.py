@@ -9,7 +9,6 @@ from agent import (
     build_prompt,
     clean_question,
     clean_text,
-    make_planner_client,
     parse_plan,
     plan_answer,
 )
@@ -190,12 +189,3 @@ def test_fallback_plan_is_a_copy():
     plan, _ = plan_answer("q", POSITIONS, None)
     plan["sections"].clear()
     assert FALLBACK_PLAN["sections"]
-
-
-# --- make_planner_client ---
-
-@pytest.mark.parametrize(
-    "env", [{}, {"GEMINI_API_KEY": "k"}, {"GEMINI_MODEL": "m"}, {"GEMINI_API_KEY": " ", "GEMINI_MODEL": "m"}]
-)
-def test_planner_off_without_key_and_model(env):
-    assert make_planner_client(env) is None
