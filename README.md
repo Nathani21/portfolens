@@ -4,7 +4,7 @@
 
 A stock portfolio dashboard where an AI agent builds the view with Google's A2UI protocol.
 
-**Live demo:** https://<your-app>.vercel.app (demo prices, not real market data)
+**Live demo:** https://portfolens-green.vercel.app (demo prices, not real market data)
 
 > The API runs on Render's free plan and sleeps after 15 minutes without visitors. The first visit after that can take about a minute; refresh if you see an error.
 
