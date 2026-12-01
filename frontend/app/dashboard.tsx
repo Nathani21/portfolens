@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { A2uiSurface, MarkdownContext } from "@a2ui/react";
 import { renderMarkdown } from "@a2ui/markdown-it";
 import { MessageProcessor } from "@a2ui/web_core";
@@ -30,6 +30,9 @@ export default function Dashboard() {
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
   const [fallbackNote, setFallbackNote] = useState<string | null>(null);
+  // Counts questions. A reply only counts if no newer question (or
+  // "Show full dashboard") happened while it was on its way.
+  const latestRequest = useRef(0);
 
   // Keep the surface list in sync with the processor.
   useEffect(() => {
@@ -72,8 +75,8 @@ export default function Dashboard() {
     };
   }, [processor]);
 
-  /** Remove the current answer surface, if there is one, so the dashboard shows again. */
-  function clearAnswer() {
+  /** Remove the current answer surface, if there is one. */
+  function removeAnswer() {
     if (processor.model.surfacesMap.has(ANSWER_SURFACE_ID)) {
       processor.processMessages([
         { version: "1.0" as const, deleteSurface: { surfaceId: ANSWER_SURFACE_ID } },
@@ -82,8 +85,18 @@ export default function Dashboard() {
     setFallbackNote(null);
   }
 
+  /** Go back to the dashboard, and ignore any answer still on its way. */
+  function showDashboard() {
+    latestRequest.current += 1;
+    removeAnswer();
+    setAsking(false);
+    setAskError(null);
+  }
+
   /** Send a question to the backend and draw the answer surface it returns. */
   async function ask(question: string) {
+    const requestId = ++latestRequest.current;
+    const isCurrent = () => requestId === latestRequest.current;
     setAsking(true);
     setAskError(null);
     try {
@@ -93,17 +106,19 @@ export default function Dashboard() {
         body: JSON.stringify({ question }),
       });
       const body = await response.json().catch(() => null);
+      if (!isCurrent()) return;
       if (!response.ok) {
         const detail = typeof body?.detail === "string" ? body.detail : null;
         throw new Error(detail ?? `The API returned ${response.status}.`);
       }
-      clearAnswer();
+      removeAnswer();
       processor.processMessages(body.messages);
       setFallbackNote(body.fallback ? body.reason : null);
     } catch (error) {
+      if (!isCurrent()) return;
       setAskError(error instanceof Error ? error.message : "Something went wrong.");
     } finally {
-      setAsking(false);
+      if (isCurrent()) setAsking(false);
     }
   }
 
@@ -124,7 +139,7 @@ export default function Dashboard() {
           <span>{fallbackNote ?? "Arranged by AI. Every number comes from Portfolens."}</span>
           <button
             type="button"
-            onClick={clearAnswer}
+            onClick={showDashboard}
             className="shrink-0 rounded-md border border-neutral-700 px-3 py-1 hover:border-sky-500"
           >
             Show full dashboard
