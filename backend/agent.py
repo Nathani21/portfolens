@@ -10,7 +10,10 @@ Pure logic: the Gemini network client lives in llm.py and is passed in.
 
 import copy
 import json
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 SECTION_KINDS = ("kpis", "holdings", "movers", "focus")
 MAX_SECTIONS = 4
@@ -206,7 +209,8 @@ def plan_answer(question, positions, client):
         return fallback_plan(), "AI answers aren't switched on, so here's the full dashboard."
     try:
         text = client.generate(build_prompt(question, positions), PLAN_SCHEMA)
-    except Exception:  # noqa: BLE001 - any SDK or network failure shows the dashboard
+    except Exception as error:  # noqa: BLE001 - any SDK or network failure shows the dashboard
+        logger.warning("Gemini call failed: %s: %s", type(error).__name__, error)
         return fallback_plan(), "The AI couldn't answer right now, so here's the full dashboard."
     try:
         plan = parse_plan(text, {p["ticker"] for p in positions})
