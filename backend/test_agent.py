@@ -179,6 +179,18 @@ def test_plan_answer_falls_back_when_ai_fails():
     assert "couldn't answer" in reason
 
 
+def test_plan_answer_logs_why_the_ai_failed(caplog):
+    """Regression: the fallback used to hide the error, so a 401 looked like a timeout."""
+    error = RuntimeError("401 UNAUTHENTICATED")
+    with caplog.at_level("WARNING", logger="agent"):
+        plan, _ = plan_answer("What moved?", POSITIONS, FakeClient(error=error))
+    assert plan == FALLBACK_PLAN
+    warnings = [r for r in caplog.records if r.name == "agent" and r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "RuntimeError" in warnings[0].getMessage()
+    assert "401 UNAUTHENTICATED" in warnings[0].getMessage()
+
+
 def test_plan_answer_falls_back_on_bad_reply():
     plan, reason = plan_answer("What moved?", POSITIONS, FakeClient(reply="nope"))
     assert plan == FALLBACK_PLAN
