@@ -1,7 +1,10 @@
 """Portfolens API."""
 
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel
 
+from agent import clean_question, plan_answer
+from llm import make_planner_client
 from portfolio import DEMO_HOLDINGS, portfolio_summary
 from prices import (
     InvalidTicker,
@@ -11,16 +14,17 @@ from prices import (
     make_price_service,
     parse_tickers,
 )
-from ui_builders import create_dashboard_messages
+from ui_builders import create_answer_messages, create_dashboard_messages
 
 app = FastAPI(title="Portfolens API")
 prices, PRICE_MODE = make_price_service()
+planner = make_planner_client()
 
 
 @app.get("/health")
 def health():
     """Report that the API is running, and whether prices are live or demo."""
-    return {"status": "ok", "prices": PRICE_MODE}
+    return {"status": "ok", "prices": PRICE_MODE, "ai": "on" if planner else "off"}
 
 
 @app.get("/quotes")
@@ -66,10 +70,41 @@ def get_dashboard():
     Holdings without a price still appear in the "missing" note, not as an error.
     Holdings without history get an empty sparkline.
     """
+    summary, history = load_portfolio()
+    return {"messages": create_dashboard_messages(summary, PRICE_MODE, history)}
+
+
+class Question(BaseModel):
+    """The body of POST /ask."""
+
+    question: str
+
+
+@app.post("/ask")
+def ask(body: Question):
+    """Answer a question with A2UI messages for a surface the AI arranged.
+
+    The AI only picks sections; all numbers come from our code. If the AI is
+    off or its reply is unusable, the full dashboard comes back with a reason.
+    """
+    try:
+        question = clean_question(body.question)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    summary, history = load_portfolio()
+    plan, reason = plan_answer(question, summary["positions"], planner)
+    return {
+        "messages": create_answer_messages(summary, PRICE_MODE, history, plan),
+        "fallback": reason is not None,
+        "reason": reason,
+    }
+
+
+def load_portfolio():
+    """The demo portfolio's summary and each holding's daily closes."""
     holdings = list(DEMO_HOLDINGS)
     found, _errors = prices.quotes([h.ticker for h in holdings])
-    summary = portfolio_summary(holdings, found)
-    return {"messages": create_dashboard_messages(summary, PRICE_MODE, closes_by_ticker(holdings))}
+    return portfolio_summary(holdings, found), closes_by_ticker(holdings)
 
 
 def closes_by_ticker(holdings, days=30):

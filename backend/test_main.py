@@ -1,3 +1,4 @@
+import json
 from datetime import date
 
 import pytest
@@ -13,11 +14,12 @@ def client(monkeypatch):
     demo = FakePrices(today=lambda: date(2026, 11, 27))
     monkeypatch.setattr(main, "prices", PriceService(demo, demo))
     monkeypatch.setattr(main, "PRICE_MODE", "demo")
+    monkeypatch.setattr(main, "planner", None)
     return TestClient(main.app)
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"status": "ok", "prices": "demo"}
+    assert client.get("/health").json() == {"status": "ok", "prices": "demo", "ai": "off"}
 
 
 def test_quotes(client):
@@ -114,3 +116,50 @@ def test_dashboard_skips_failing_history(client, monkeypatch):
     assert response.status_code == 200
     model = response.json()["messages"][0]["createSurface"]["dataModel"]
     assert all(p["sparkline"] == "" for p in model["positions"])
+
+
+class FakePlanner:
+    """Answers every question with the same plan."""
+
+    def __init__(self, reply):
+        """`reply` is the JSON text generate() returns."""
+        self.reply = reply
+
+    def generate(self, prompt, schema):
+        """Return the fixed reply."""
+        return self.reply
+
+
+def test_ask_with_ai_plan(client, monkeypatch):
+    reply = json.dumps(
+        {"title": "Movers", "summary": "Some moved.", "sections": [{"kind": "movers", "limit": 2}]}
+    )
+    monkeypatch.setattr(main, "planner", FakePlanner(reply))
+    response = client.post("/ask", json={"question": "What moved today?"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["fallback"] is False
+    assert body["reason"] is None
+    surface = body["messages"][0]["createSurface"]
+    assert surface["surfaceId"] == "portfolio_answer"
+    assert len(surface["dataModel"]["sections"]["movers"]) == 2
+
+
+def test_ask_without_ai_falls_back(client):
+    body = client.post("/ask", json={"question": "What moved today?"}).json()
+    assert body["fallback"] is True
+    assert "switched on" in body["reason"]
+    root = body["messages"][0]["createSurface"]["components"][0]
+    assert root["children"] == ["answer_header", "kpi_row", "holdings_title", "holdings", "missing"]
+
+
+def test_ask_with_bad_ai_reply_falls_back(client, monkeypatch):
+    monkeypatch.setattr(main, "planner", FakePlanner("not json"))
+    body = client.post("/ask", json={"question": "What moved today?"}).json()
+    assert body["fallback"] is True
+    assert "valid JSON" in body["reason"]
+
+
+@pytest.mark.parametrize("payload, status", [({"question": "   "}, 400), ({"question": "x" * 301}, 400), ({}, 422)])
+def test_ask_rejects_bad_questions(client, payload, status):
+    assert client.post("/ask", json=payload).status_code == status
