@@ -83,6 +83,17 @@ def test_parse_plan_drops_summary_with_numbers():
     assert plan["summary"] == ""
 
 
+def test_parse_plan_replaces_title_with_numbers():
+    """Regression guard: the title is AI text too, so the same no-numbers rule applies."""
+    plan = parse_plan(plan_json(title="Portfolio gained 99%"), KNOWN)
+    assert plan["title"] == "Your portfolio"
+    assert plan["sections"]  # the rest of the plan is still used
+
+
+def test_parse_plan_keeps_titles_without_numbers():
+    assert parse_plan(plan_json(title="Biggest movers today"), KNOWN)["title"] == "Biggest movers today"
+
+
 def test_parse_plan_focus_keeps_only_held_tickers():
     reply = plan_json(sections=[{"kind": "focus", "tickers": ["nvda", "TSLA", "NVDA", "AAPL", 5]}])
     assert parse_plan(reply, KNOWN)["sections"] == [{"kind": "focus", "tickers": ["NVDA", "AAPL"]}]

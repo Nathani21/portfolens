@@ -61,6 +61,8 @@ PLAN_SCHEMA = {
     "required": ["title", "summary", "sections"],
 }
 
+DEFAULT_TITLE = "Your portfolio"
+
 FALLBACK_PLAN = {
     "title": "Portfolio",
     "summary": "",
@@ -132,6 +134,8 @@ def parse_plan(text, known_tickers):
     title = clean_text(data["title"], MAX_TITLE_LENGTH) if isinstance(data.get("title"), str) else ""
     if not title:
         raise PlanError("The AI's reply had no title.")
+    if any(ch.isdigit() for ch in title):
+        title = DEFAULT_TITLE  # numbers must come from our code, never from the AI
 
     summary = data.get("summary")
     summary = clean_text(summary, MAX_SUMMARY_LENGTH) if isinstance(summary, str) else ""
