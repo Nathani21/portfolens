@@ -189,6 +189,63 @@ def _kpi_card(name, label, value):
     ]
 
 
+def _position_row(prefix):
+    """The components of one holding row, with ids starting with `prefix`.
+
+    Used as a template: paths are relative to each position. Each list on
+    the screen needs its own copy (a component can only have one parent),
+    hence the prefix. The row's id is f"{prefix}_row".
+    """
+    p = prefix
+    return [
+        {
+            "id": f"{p}_row",
+            "component": "Row",
+            "children": [f"{p}_name", f"{p}_spark", f"{p}_numbers"],
+            "justify": "spaceBetween",
+            "align": "center",
+        },
+        {"id": f"{p}_name", "component": "Column", "children": [f"{p}_ticker", f"{p}_shares"]},
+        _text(f"{p}_ticker", _bind("ticker")),
+        _text(f"{p}_shares", _bind("shares"), "caption"),
+        {
+            "id": f"{p}_spark",
+            "component": "Sparkline",
+            "points": _bind("sparkline"),
+            "trend": _bind("sparkline_trend"),
+            # flex-grow: the sparkline takes the space between name and numbers
+            "weight": 1,
+        },
+        {
+            "id": f"{p}_numbers",
+            "component": "Column",
+            "children": [f"{p}_value", f"{p}_day", f"{p}_weight", f"{p}_allocation"],
+            "align": "end",
+        },
+        _text(f"{p}_value", _bind("value")),
+        _change(f"{p}_day", "day", "day_trend"),
+        _text(f"{p}_weight", _bind("weight"), "caption"),
+        {"id": f"{p}_allocation", "component": "AllocationBar", "percent": _bind("weight_pct")},
+    ]
+
+
+def _kpi_row():
+    """The row of three KPI cards (total value, today, total gain/loss)."""
+    return [
+        {
+            "id": "kpi_row",
+            "component": "Row",
+            "children": ["kpi_value", "kpi_day", "kpi_pnl"],
+            "justify": "spaceBetween",
+        },
+        *_kpi_card("value", "Total value", _text("_", _bind("/totals/value"))),
+        *_kpi_card("day", "Today", _change("_", "/totals/day", "/totals/day_trend")),
+        *_kpi_card(
+            "pnl", "Total gain/loss", _change("_", "/totals/pnl", "/totals/pnl_trend")
+        ),
+    ]
+
+
 def dashboard_components():
     """The default dashboard layout: header, three KPI cards, one row per holding.
 
@@ -204,64 +261,14 @@ def dashboard_components():
         {"id": "header", "component": "Column", "children": ["title", "mode_note"]},
         _text("title", "**Portfolio**"),
         _text("mode_note", _bind("/mode_note"), "caption"),
-        {
-            "id": "kpi_row",
-            "component": "Row",
-            "children": ["kpi_value", "kpi_day", "kpi_pnl"],
-            "justify": "spaceBetween",
-        },
-        *_kpi_card("value", "Total value", _text("_", _bind("/totals/value"))),
-        *_kpi_card("day", "Today", _change("_", "/totals/day", "/totals/day_trend")),
-        *_kpi_card(
-            "pnl", "Total gain/loss", _change("_", "/totals/pnl", "/totals/pnl_trend")
-        ),
+        *_kpi_row(),
         _text("holdings_title", "**Holdings**"),
         {
             "id": "holdings",
             "component": "Column",
             "children": {"path": "/positions", "componentId": "position_row"},
         },
-        {
-            "id": "position_row",
-            "component": "Row",
-            "children": ["position_name", "position_spark", "position_numbers"],
-            "justify": "spaceBetween",
-            "align": "center",
-        },
-        {
-            "id": "position_name",
-            "component": "Column",
-            "children": ["position_ticker", "position_shares"],
-        },
-        _text("position_ticker", _bind("ticker")),
-        _text("position_shares", _bind("shares"), "caption"),
-        {
-            "id": "position_spark",
-            "component": "Sparkline",
-            "points": _bind("sparkline"),
-            "trend": _bind("sparkline_trend"),
-            # flex-grow: the sparkline takes the space between name and numbers
-            "weight": 1,
-        },
-        {
-            "id": "position_numbers",
-            "component": "Column",
-            "children": [
-                "position_value",
-                "position_day",
-                "position_weight",
-                "position_allocation",
-            ],
-            "align": "end",
-        },
-        _text("position_value", _bind("value")),
-        _change("position_day", "day", "day_trend"),
-        _text("position_weight", _bind("weight"), "caption"),
-        {
-            "id": "position_allocation",
-            "component": "AllocationBar",
-            "percent": _bind("weight_pct"),
-        },
+        *_position_row("position"),
         _text("missing", _bind("/missing_note"), "caption"),
     ]
 
@@ -295,6 +302,95 @@ def update_dashboard_message(summary, mode, history=None, surface_id=DEFAULT_SUR
             "value": dashboard_data_model(summary, mode, history),
         },
     }
+
+
+# --- Answers to questions (a plan chosen by the agent) ---
+
+ANSWER_SURFACE_ID = "portfolio_answer"
+SECTION_TITLES = {
+    "holdings": "**Holdings**",
+    "movers": "**Biggest moves today**",
+    "focus": "**Selected holdings**",
+}
+
+
+def answer_data_model(summary, mode, history, plan):
+    """The dashboard data model plus the answer's title, summary and section lists.
+
+    `plan` comes from agent.parse_plan(), so its text is already cleaned.
+    Movers are sorted here by the size of today's move, never by the AI.
+    """
+    model = dashboard_data_model(summary, mode, history)
+    formatted = {p["ticker"]: p for p in model["positions"]}
+    raw = {p["ticker"]: p for p in summary["positions"]}
+    sections = {}
+    for section in plan["sections"]:
+        if section["kind"] == "movers":
+            order = sorted(
+                raw, key=lambda t: abs(raw[t]["day_change_pct"] or 0), reverse=True
+            )
+            sections["movers"] = [formatted[t] for t in order[: section["limit"]]]
+        elif section["kind"] == "focus":
+            sections["focus"] = [formatted[t] for t in section["tickers"] if t in formatted]
+    model["answer"] = {"title": f"**{plan['title']}**", "summary": plan["summary"]}
+    model["sections"] = sections
+    return model
+
+
+def answer_components(plan):
+    """Components for an answer: a header, then each section the plan chose, in order."""
+    children = ["answer_header"]
+    components = [
+        {
+            "id": "answer_header",
+            "component": "Column",
+            "children": ["answer_title", "answer_summary", "mode_note"],
+        },
+        _text("answer_title", _bind("/answer/title")),
+        _text("answer_summary", _bind("/answer/summary")),
+        _text("mode_note", _bind("/mode_note"), "caption"),
+    ]
+    for section in plan["sections"]:
+        kind = section["kind"]
+        if kind == "kpis":
+            children.append("kpi_row")
+            components += _kpi_row()
+            continue
+        list_id, path, prefix = (
+            ("holdings", "/positions", "position")
+            if kind == "holdings"
+            else (kind, f"/sections/{kind}", kind)
+        )
+        children += [f"{kind}_title", list_id]
+        components += [
+            _text(f"{kind}_title", SECTION_TITLES[kind]),
+            {
+                "id": list_id,
+                "component": "Column",
+                "children": {"path": path, "componentId": f"{prefix}_row"},
+            },
+            *_position_row(prefix),
+        ]
+    children.append("missing")
+    components.append(_text("missing", _bind("/missing_note"), "caption"))
+    return [{"id": "root", "component": "Column", "children": children}, *components]
+
+
+def create_answer_messages(summary, mode, history, plan, surface_id=ANSWER_SURFACE_ID):
+    """A2UI messages that draw an answer: one createSurface."""
+    components = answer_components(plan)
+    check_components(components)
+    return [
+        {
+            "version": A2UI_VERSION,
+            "createSurface": {
+                "surfaceId": surface_id,
+                "catalogId": PORTFOLENS_CATALOG_ID,
+                "components": components,
+                "dataModel": answer_data_model(summary, mode, history, plan),
+            },
+        }
+    ]
 
 
 # --- Structural checks ---

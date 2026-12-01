@@ -4,8 +4,12 @@ import pytest
 
 from portfolio import Holding, Quote, portfolio_summary
 from ui_builders import (
+    ANSWER_SURFACE_ID,
     PORTFOLENS_CATALOG_ID,
+    answer_components,
+    answer_data_model,
     check_components,
+    create_answer_messages,
     create_dashboard_messages,
     dashboard_components,
     dashboard_data_model,
@@ -306,3 +310,80 @@ def test_check_components_accepts_minimal():
 def test_check_components_rejects(components, message):
     with pytest.raises(ValueError, match=message):
         check_components(components)
+
+
+# --- answers (plans from the agent) ---
+
+PLANS = {
+    "fallback": {"title": "Portfolio", "summary": "", "sections": [{"kind": "kpis"}, {"kind": "holdings"}]},
+    "movers": {"title": "Movers", "summary": "Two stood out.", "sections": [{"kind": "movers", "limit": 1}]},
+    "focus": {"title": "Apple", "summary": "", "sections": [{"kind": "focus", "tickers": ["AAPL"]}]},
+    "everything": {
+        "title": "All",
+        "summary": "Everything.",
+        "sections": [
+            {"kind": "kpis"},
+            {"kind": "movers", "limit": 2},
+            {"kind": "focus", "tickers": ["MSFT", "AAPL"]},
+            {"kind": "holdings"},
+        ],
+    },
+}
+
+
+@pytest.mark.parametrize("name", list(PLANS))
+def test_answer_components_pass_checks_and_bindings_exist(name):
+    plan = PLANS[name]
+    components = answer_components(plan)
+    check_components(components)
+    model = answer_data_model(SUMMARY, "demo", {}, plan)
+    by_id = component_by_id(components)
+    for path in bound_paths(components):
+        if path.startswith("/"):
+            resolve(model, path)
+    # every template list exists in the data model and its rows have the row fields
+    for component in components:
+        children = component.get("children")
+        if isinstance(children, dict):
+            items = resolve(model, children["path"])
+            assert children["componentId"] in by_id
+            for item in items:
+                assert {"ticker", "value", "day", "day_trend", "sparkline"} <= set(item)
+
+
+def test_answer_sections_appear_in_plan_order():
+    root = component_by_id(answer_components(PLANS["everything"]))["root"]
+    assert root["children"] == [
+        "answer_header",
+        "kpi_row",
+        "movers_title",
+        "movers",
+        "focus_title",
+        "focus",
+        "holdings_title",
+        "holdings",
+        "missing",
+    ]
+
+
+def test_movers_are_sorted_by_size_of_move_by_our_code():
+    model = answer_data_model(SUMMARY, "demo", {}, PLANS["everything"])
+    # AAPL moved +5.26% today, MSFT -2.44%: biggest move first, whatever the AI wrote
+    assert [p["ticker"] for p in model["sections"]["movers"]] == ["AAPL", "MSFT"]
+
+
+def test_focus_keeps_the_plan_order():
+    model = answer_data_model(SUMMARY, "demo", {}, PLANS["everything"])
+    assert [p["ticker"] for p in model["sections"]["focus"]] == ["MSFT", "AAPL"]
+
+
+def test_answer_title_is_bold_and_summary_kept():
+    model = answer_data_model(SUMMARY, "demo", {}, PLANS["movers"])
+    assert model["answer"] == {"title": "**Movers**", "summary": "Two stood out."}
+
+
+def test_create_answer_messages():
+    message = create_answer_messages(SUMMARY, "demo", {}, PLANS["focus"])[0]
+    assert message["version"] == "1.0"
+    assert message["createSurface"]["surfaceId"] == ANSWER_SURFACE_ID
+    json.dumps(message)
