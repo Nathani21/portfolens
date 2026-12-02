@@ -174,7 +174,19 @@ export default function Dashboard() {
   const visible = answer ? [answer] : surfaces;
 
   return (
-    <main className="mx-auto max-w-3xl p-6">
+    <main className="mx-auto max-w-5xl px-6 py-10">
+      <header className="mb-6 flex flex-wrap items-baseline justify-between gap-4">
+        <h1 className="text-2xl font-bold tracking-tight text-neutral-100">Portfolens</h1>
+        {updatedAt && (
+          <span className="text-sm text-neutral-400">
+            {answer
+              ? "Answers are a snapshot; the dashboard refreshes every minute"
+              : refreshFailed
+                ? `Couldn't refresh prices · showing ${formatTime(updatedAt)}`
+                : `Prices updated ${formatTime(updatedAt)} · refreshes every minute`}
+          </span>
+        )}
+      </header>
       {load.kind === "ready" && <AskBox onAsk={ask} busy={asking} />}
       {askError && (
         <p role="alert" className="mb-4 text-sm text-red-400">
@@ -182,29 +194,22 @@ export default function Dashboard() {
         </p>
       )}
       {answer && (
-        <div className="mb-4 flex items-center justify-between gap-4 text-sm text-neutral-400">
-          <span>{fallbackNote ?? "Arranged by AI. Every number comes from Portfolens."}</span>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-4 text-sm text-neutral-400">
+          <span>{fallbackNote ?? "Arranged by AI."}</span>
           <button
             type="button"
             onClick={showDashboard}
-            className="shrink-0 rounded-md border border-neutral-700 px-3 py-1 hover:border-sky-500"
+            className="h-10 shrink-0 rounded-lg border border-neutral-700 bg-neutral-900 px-4 text-neutral-100 hover:border-sky-500"
           >
             Show full dashboard
           </button>
         </div>
       )}
-      {load.kind === "loading" && <p>Loading dashboard…</p>}
+      {load.kind === "loading" && <p className="text-neutral-400">Loading dashboard…</p>}
       {load.kind === "error" && (
-        <p role="alert">
+        <p role="alert" className="text-red-400">
           Couldn&apos;t load the dashboard: {load.message} Is the backend
           running?
-        </p>
-      )}
-      {!answer && updatedAt && (
-        <p className="mb-2 text-xs text-neutral-500">
-          {refreshFailed
-            ? `Couldn't refresh prices. Showing the update from ${formatTime(updatedAt)}.`
-            : `Prices updated ${formatTime(updatedAt)}. Refreshes every minute.`}
         </p>
       )}
       <MarkdownContext.Provider value={renderMarkdown}>

@@ -13,7 +13,9 @@ from ui_builders import (
     create_dashboard_messages,
     dashboard_components,
     dashboard_data_model,
+    format_abs_pct,
     format_change,
+    format_count,
     format_money,
     format_pct,
     format_shares,
@@ -84,6 +86,21 @@ def test_trend(amount, expected):
     assert trend(amount) == expected
 
 
+@pytest.mark.parametrize("pct, expected", [(2.5, "2.50%"), (-2.439, "2.44%"), (None, "—")])
+def test_format_abs_pct(pct, expected):
+    assert format_abs_pct(pct) == expected
+
+
+@pytest.mark.parametrize("count, expected", [(1, "1 holding"), (5, "5 holdings"), (0, "0 holdings")])
+def test_format_count(count, expected):
+    assert format_count(count) == expected
+
+
+def test_mode_is_demo_or_live():
+    assert dashboard_data_model(SUMMARY, "live")["mode"] == "live"
+    assert dashboard_data_model(SUMMARY, "anything else")["mode"] == "demo"
+
+
 @pytest.mark.parametrize("pct, expected", [(54.5454, "54.55% of portfolio"), (None, "—")])
 def test_format_weight(pct, expected):
     assert format_weight(pct) == expected
@@ -106,8 +123,14 @@ def test_history_trend(closes, expected):
 
 def test_data_model_totals_and_positions():
     model = dashboard_data_model(SUMMARY, "demo")
+    assert model["mode"] == "demo"
     assert model["totals"] == {
         "value": "$4,400.00",
+        "count": "2 holdings",
+        "day_amount": "+$40.00",
+        "day_detail": "0.92%",
+        "pnl_amount": "+$1,400.00",
+        "pnl_detail": "46.67% since purchase",
         "day": "+$40.00 (+0.92%)",
         "day_trend": "up",
         "pnl": "+$1,400.00 (+46.67%)",
@@ -122,6 +145,7 @@ def test_data_model_totals_and_positions():
         "day_trend": "down",
         "weight": "54.55% of portfolio",
         "weight_pct": "54.55",
+        "weight_short": "54.5%",
         "sparkline": "",
         "sparkline_trend": "flat",
     }
@@ -183,16 +207,17 @@ def test_only_catalog_text_variants_are_used():
     assert variants <= {"caption", "body"}
 
 
-def test_layout_weight_only_on_the_sparkline():
-    """Regression: `weight` is flex-grow, not font weight; only the sparkline uses it."""
+def test_layout_weight_only_on_the_stat_cards():
+    """Regression: `weight` is flex-grow, not font weight; only the equal-width KPI cards use it."""
     weighted = [c["id"] for c in dashboard_components() if "weight" in c]
-    assert weighted == ["position_spark"]
+    assert weighted == ["stat_value", "stat_day", "stat_pnl"]
+    assert all(c["weight"] == 1 for c in dashboard_components() if "weight" in c)
 
 
-def test_titles_use_markdown_bold():
+def test_section_titles_are_plain_text():
+    """SectionTitle styles itself, so titles carry no Markdown."""
     by_id = component_by_id(dashboard_components())
-    assert by_id["title"]["text"] == "**Portfolio**"
-    assert by_id["holdings_title"]["text"] == "**Holdings**"
+    assert by_id["holdings_title"] == {"id": "holdings_title", "component": "SectionTitle", "text": "Holdings"}
 
 
 def test_check_components_allows_weight_inside_row():
@@ -204,19 +229,22 @@ def test_check_components_allows_weight_inside_row():
     )
 
 
-def test_changes_use_the_change_component():
+def test_kpi_cards_bind_amount_detail_and_trend():
     by_id = component_by_id(dashboard_components())
-    for component_id in ("kpi_day_value", "kpi_pnl_value", "position_day"):
-        assert by_id[component_id]["component"] == "Change"
-    assert by_id["position_day"]["trend"] == {"@path": "day_trend"}
+    assert by_id["stat_day"]["value"] == {"@path": "/totals/day_amount"}
+    assert by_id["stat_day"]["trend"] == {"@path": "/totals/day_trend"}
+    assert by_id["stat_value"]["trend"] == "flat"
+    assert by_id["kpi_row"]["children"] == ["stat_value", "stat_day", "stat_pnl"]
 
 
-def test_holding_rows_have_sparkline_and_allocation_bar():
+def test_holding_rows_are_one_component_each():
     by_id = component_by_id(dashboard_components())
-    assert by_id["position_spark"]["component"] == "Sparkline"
-    assert by_id["position_spark"]["weight"] == 1  # flex-grow inside the row
-    assert "position_spark" in by_id["position_row"]["children"]
-    assert by_id["position_allocation"]["percent"] == {"@path": "weight_pct"}
+    row = by_id["position_row"]
+    assert row["component"] == "HoldingRow"
+    assert row["points"] == {"@path": "sparkline"}
+    assert row["share"] == {"@path": "weight_short"}
+    assert by_id["holdings"]["children"] == {"path": "/positions", "componentId": "position_row"}
+    assert by_id["holdings_header"]["component"] == "HoldingsHeader"
 
 
 def test_holdings_use_a_template_over_positions():
@@ -354,13 +382,17 @@ def test_answer_components_pass_checks_and_bindings_exist(name):
 def test_answer_sections_appear_in_plan_order():
     root = component_by_id(answer_components(PLANS["everything"]))["root"]
     assert root["children"] == [
-        "answer_header",
+        "answer_card",
+        "mode_badge",
         "kpi_row",
         "movers_title",
+        "movers_header",
         "movers",
         "focus_title",
+        "focus_header",
         "focus",
         "holdings_title",
+        "holdings_header",
         "holdings",
         "missing",
     ]
@@ -377,9 +409,10 @@ def test_focus_keeps_the_plan_order():
     assert [p["ticker"] for p in model["sections"]["focus"]] == ["MSFT", "AAPL"]
 
 
-def test_answer_title_is_bold_and_summary_kept():
+def test_answer_title_and_summary_kept():
+    """AnswerCard styles the title itself, so it carries no Markdown."""
     model = answer_data_model(SUMMARY, "demo", {}, PLANS["movers"])
-    assert model["answer"] == {"title": "**Movers**", "summary": "Two stood out."}
+    assert model["answer"] == {"title": "Movers", "summary": "Two stood out."}
 
 
 def test_create_answer_messages():
