@@ -178,7 +178,7 @@ export const StatCard = createComponentImplementation(StatCardApi, ({ props }) =
   const color = trend === "flat" ? "text-neutral-100" : TREND_CLASSES[trend] ?? "text-neutral-100";
   const detailColor = trend === "flat" ? "text-neutral-400" : color;
   return (
-    <div className="h-full p-2">
+    <div className="h-full min-w-0 flex-1 basis-0 p-2">
       <div className="flex h-full flex-col gap-2 rounded-2xl border border-neutral-800 bg-neutral-900 px-5 py-4">
         <span className="text-sm font-medium text-neutral-400">{props.label}</span>
         <span className={`font-mono text-2xl font-medium tracking-tight sm:text-3xl ${color}`}>
