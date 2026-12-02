@@ -87,20 +87,25 @@ export default function Dashboard() {
   useEffect(() => {
     if (load.kind !== "ready") return;
     let cancelled = false;
+    // The timer and the tab-visible listener can overlap, so number each
+    // refresh and only let the newest one write (same idea as ask()).
+    let latestRefresh = 0;
 
     async function refresh() {
       if (document.hidden) return;
       if (!processor.model.surfacesMap.has(DASHBOARD_SURFACE_ID)) return;
+      const refreshId = ++latestRefresh;
+      const isCurrent = () => !cancelled && refreshId === latestRefresh;
       try {
         const response = await fetch("/api/dashboard/update");
         if (!response.ok) throw new Error(`The API returned ${response.status}.`);
         const body = await response.json();
-        if (cancelled) return;
+        if (!isCurrent()) return;
         processor.processMessages(body.messages);
         setUpdatedAt(new Date());
         setRefreshFailed(false);
       } catch {
-        if (!cancelled) setRefreshFailed(true);
+        if (isCurrent()) setRefreshFailed(true);
       }
     }
 
