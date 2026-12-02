@@ -1,6 +1,6 @@
 """Portfolens API."""
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from agent import clean_question, plan_answer
@@ -14,6 +14,7 @@ from prices import (
     make_price_service,
     parse_tickers,
 )
+from rate_limit import RateLimiter, client_key, limits_from_env
 from ui_builders import (
     create_answer_messages,
     create_dashboard_messages,
@@ -23,6 +24,7 @@ from ui_builders import (
 app = FastAPI(title="Portfolens API")
 prices, PRICE_MODE = make_price_service()
 planner = make_planner_client()
+limiter = RateLimiter(limits_from_env())
 
 
 @app.get("/health")
@@ -96,16 +98,25 @@ class Question(BaseModel):
 
 
 @app.post("/ask")
-def ask(body: Question):
+def ask(body: Question, request: Request):
     """Answer a question with A2UI messages for a surface the AI arranged.
 
     The AI only picks sections; all numbers come from our code. If the AI is
     off or its reply is unusable, the full dashboard comes back with a reason.
+    When the AI is on, questions are rate limited (429 with a message).
     """
     try:
         question = clean_question(body.question)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
+    if planner is not None:
+        visitor = client_key(
+            request.headers.get("x-forwarded-for"),
+            request.client.host if request.client else None,
+        )
+        refusal = limiter.check(visitor)
+        if refusal:
+            raise HTTPException(status_code=429, detail=refusal)
     summary, history = load_portfolio()
     plan, reason = plan_answer(question, summary["positions"], planner)
     return {

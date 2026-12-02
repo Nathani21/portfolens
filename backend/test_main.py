@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 import main
 from prices import FakePrices, PriceError, PriceService
+from rate_limit import RateLimiter
 
 
 @pytest.fixture
@@ -15,6 +16,7 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "prices", PriceService(demo, demo))
     monkeypatch.setattr(main, "PRICE_MODE", "demo")
     monkeypatch.setattr(main, "planner", None)
+    monkeypatch.setattr(main, "limiter", RateLimiter())
     return TestClient(main.app)
 
 
@@ -181,3 +183,44 @@ def test_dashboard_update_matches_the_drawn_dashboard(client):
     drawn = client.get("/dashboard").json()["messages"][0]["createSurface"]["dataModel"]
     update = client.get("/dashboard/update").json()["messages"][0]["updateDataModel"]["value"]
     assert update == drawn
+
+
+PLAN_REPLY = json.dumps({"title": "Movers", "summary": "", "sections": [{"kind": "movers"}]})
+
+
+def test_ask_is_rate_limited_per_visitor(client, monkeypatch):
+    monkeypatch.setattr(main, "planner", FakePlanner(PLAN_REPLY))
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 2}))
+    visitor = {"X-Forwarded-For": "203.0.113.7"}
+    for _ in range(2):
+        assert client.post("/ask", json={"question": "What moved?"}, headers=visitor).status_code == 200
+    response = client.post("/ask", json={"question": "What moved?"}, headers=visitor)
+    assert response.status_code == 429
+    assert "Try again in a minute" in response.json()["detail"]
+    # someone else can still ask
+    other = {"X-Forwarded-For": "198.51.100.4"}
+    assert client.post("/ask", json={"question": "What moved?"}, headers=other).status_code == 200
+
+
+def test_ask_global_limit_stops_faked_ips(client, monkeypatch):
+    """Each request claims a new IP, but the shared budget still runs out."""
+    monkeypatch.setattr(main, "planner", FakePlanner(PLAN_REPLY))
+    monkeypatch.setattr(main, "limiter", RateLimiter({"global_per_day": 3}))
+    statuses = [
+        client.post("/ask", json={"question": "q"}, headers={"X-Forwarded-For": f"10.0.0.{n}"}).status_code
+        for n in range(5)
+    ]
+    assert statuses == [200, 200, 200, 429, 429]
+
+
+def test_ask_without_ai_is_not_rate_limited(client, monkeypatch):
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 1}))
+    for _ in range(3):
+        assert client.post("/ask", json={"question": "q"}).status_code == 200
+
+
+def test_bad_questions_are_not_counted(client, monkeypatch):
+    monkeypatch.setattr(main, "planner", FakePlanner(PLAN_REPLY))
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 1}))
+    assert client.post("/ask", json={"question": "  "}).status_code == 400
+    assert client.post("/ask", json={"question": "What moved?"}).status_code == 200
