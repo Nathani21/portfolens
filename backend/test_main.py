@@ -163,3 +163,21 @@ def test_ask_with_bad_ai_reply_falls_back(client, monkeypatch):
 @pytest.mark.parametrize("payload, status", [({"question": "   "}, 400), ({"question": "x" * 301}, 400), ({}, 422)])
 def test_ask_rejects_bad_questions(client, payload, status):
     assert client.post("/ask", json=payload).status_code == status
+
+
+def test_dashboard_update_is_one_data_model_message(client):
+    response = client.get("/dashboard/update")
+    assert response.status_code == 200
+    messages = response.json()["messages"]
+    assert len(messages) == 1
+    assert messages[0]["version"] == "1.0"
+    update = messages[0]["updateDataModel"]
+    assert update["surfaceId"] == "portfolio_dashboard"
+    assert update["path"] == "/"
+
+
+def test_dashboard_update_matches_the_drawn_dashboard(client):
+    """The update must fit the layout already on screen: same data model shape and values."""
+    drawn = client.get("/dashboard").json()["messages"][0]["createSurface"]["dataModel"]
+    update = client.get("/dashboard/update").json()["messages"][0]["updateDataModel"]["value"]
+    assert update == drawn
