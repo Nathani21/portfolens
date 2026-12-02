@@ -14,7 +14,11 @@ from prices import (
     make_price_service,
     parse_tickers,
 )
-from ui_builders import create_answer_messages, create_dashboard_messages
+from ui_builders import (
+    create_answer_messages,
+    create_dashboard_messages,
+    update_dashboard_message,
+)
 
 app = FastAPI(title="Portfolens API")
 prices, PRICE_MODE = make_price_service()
@@ -72,6 +76,17 @@ def get_dashboard():
     """
     summary, history = load_portfolio()
     return {"messages": create_dashboard_messages(summary, PRICE_MODE, history)}
+
+
+@app.get("/dashboard/update")
+def get_dashboard_update():
+    """Fresh numbers for the dashboard as one A2UI updateDataModel message.
+
+    Only the data model is replaced; the layout the browser already drew stays,
+    so the page doesn't jump. Prices come from the same cache as /dashboard.
+    """
+    summary, history = load_portfolio()
+    return {"messages": [update_dashboard_message(summary, PRICE_MODE, history)]}
 
 
 class Question(BaseModel):

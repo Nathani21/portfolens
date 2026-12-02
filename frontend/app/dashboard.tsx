@@ -7,8 +7,12 @@ import { MessageProcessor } from "@a2ui/web_core";
 import AskBox from "./ask-box";
 import { portfolensCatalog } from "./catalog";
 
-// Must match ANSWER_SURFACE_ID in backend/ui_builders.py.
+// Must match the surface ids in backend/ui_builders.py.
 const ANSWER_SURFACE_ID = "portfolio_answer";
+const DASHBOARD_SURFACE_ID = "portfolio_dashboard";
+
+// Prices are cached for 60 seconds on the backend, so refreshing faster gains nothing.
+const REFRESH_MS = 60_000;
 
 type LoadState =
   | { kind: "loading" }
@@ -33,6 +37,8 @@ export default function Dashboard() {
   // Counts questions. A reply only counts if no newer question (or
   // "Show full dashboard") happened while it was on its way.
   const latestRequest = useRef(0);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
 
   // Keep the surface list in sync with the processor.
   useEffect(() => {
@@ -61,6 +67,7 @@ export default function Dashboard() {
         if (cancelled) return;
         processor.processMessages(body.messages);
         setLoad({ kind: "ready" });
+        setUpdatedAt(new Date());
       } catch (error) {
         if (cancelled) return;
         const message =
@@ -74,6 +81,41 @@ export default function Dashboard() {
       cancelled = true;
     };
   }, [processor]);
+
+  // Refresh the dashboard's numbers every minute while the tab is visible.
+  // Only the data model is replaced, so the layout doesn't jump.
+  useEffect(() => {
+    if (load.kind !== "ready") return;
+    let cancelled = false;
+
+    async function refresh() {
+      if (document.hidden) return;
+      if (!processor.model.surfacesMap.has(DASHBOARD_SURFACE_ID)) return;
+      try {
+        const response = await fetch("/api/dashboard/update");
+        if (!response.ok) throw new Error(`The API returned ${response.status}.`);
+        const body = await response.json();
+        if (cancelled) return;
+        processor.processMessages(body.messages);
+        setUpdatedAt(new Date());
+        setRefreshFailed(false);
+      } catch {
+        if (!cancelled) setRefreshFailed(true);
+      }
+    }
+
+    // Catch up straight away when the visitor comes back to the tab.
+    const onVisible = () => {
+      if (!document.hidden) refresh();
+    };
+    const timer = window.setInterval(refresh, REFRESH_MS);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [load.kind, processor]);
 
   /** Remove the current answer surface, if there is one. */
   function removeAnswer() {
@@ -153,6 +195,13 @@ export default function Dashboard() {
           running?
         </p>
       )}
+      {!answer && updatedAt && (
+        <p className="mb-2 text-xs text-neutral-500">
+          {refreshFailed
+            ? `Couldn't refresh prices. Showing the update from ${formatTime(updatedAt)}.`
+            : `Prices updated ${formatTime(updatedAt)}. Refreshes every minute.`}
+        </p>
+      )}
       <MarkdownContext.Provider value={renderMarkdown}>
         {visible.map((surface) => (
           <A2uiSurface key={surface.id} surface={surface} />
@@ -160,4 +209,9 @@ export default function Dashboard() {
       </MarkdownContext.Provider>
     </main>
   );
+}
+
+/** 13:55-style time in the visitor's locale. */
+function formatTime(date: Date) {
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
