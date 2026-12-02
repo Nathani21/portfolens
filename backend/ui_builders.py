@@ -21,6 +21,7 @@ KNOWN_COMPONENTS = {
     "Text", "Row", "Column", "Card", "Divider", "List",
     # Portfolens components (frontend/app/catalog.tsx)
     "Change", "Sparkline", "AllocationBar",
+    "Badge", "StatCard", "SectionTitle", "HoldingsHeader", "HoldingRow", "AnswerCard",
 }
 
 # Enum values allowed by the v1.0 basic catalog (checked against catalog.json).
@@ -62,6 +63,18 @@ def format_pct(pct):
         return "—"
     sign = "-" if pct < 0 else "+"
     return f"{sign}{abs(pct):.2f}%"
+
+
+def format_abs_pct(pct):
+    """2.5 or -2.5 -> "2.50%" (the arrow shows the direction); None -> "—"."""
+    if pct is None:
+        return "—"
+    return f"{abs(pct):.2f}%"
+
+
+def format_count(count):
+    """1 -> "1 holding", 5 -> "5 holdings"."""
+    return f"{count} holding" if count == 1 else f"{count} holdings"
 
 
 def format_change(amount, pct):
@@ -119,11 +132,17 @@ def dashboard_data_model(summary, mode, history=None):
     history = history or {}
     missing = summary["missing"]
     return {
+        "mode": "live" if mode == "live" else "demo",
         "mode_note": (
             "Live prices" if mode == "live" else "Demo prices, not real market data"
         ),
         "totals": {
             "value": format_money(summary["total_value"]),
+            "count": format_count(len(summary["positions"])),
+            "day_amount": format_signed_money(summary["day_change"]),
+            "day_detail": format_abs_pct(summary["day_change_pct"]),
+            "pnl_amount": format_signed_money(summary["pnl"]),
+            "pnl_detail": f"{format_abs_pct(summary['pnl_pct'])} since purchase",
             "day": format_change(summary["day_change"], summary["day_change_pct"]),
             "day_trend": trend(summary["day_change"]),
             "pnl": format_change(summary["pnl"], summary["pnl_pct"]),
@@ -138,6 +157,9 @@ def dashboard_data_model(summary, mode, history=None):
                 "day_trend": trend(p["day_change"]),
                 "weight": format_weight(p["weight_pct"]),
                 "weight_pct": f"{p['weight_pct'] or 0:.2f}",
+                "weight_short": (
+                    f"{p['weight_pct']:.1f}%" if p["weight_pct"] is not None else "—"
+                ),
                 "sparkline": format_sparkline(history.get(p["ticker"], [])),
                 "sparkline_trend": history_trend(history.get(p["ticker"], [])),
             }
@@ -165,110 +187,101 @@ def _bind(path):
     return {"@path": path}
 
 
-def _change(component_id, text_path, trend_path):
-    """A Portfolens Change component: a number coloured by its trend."""
+def _stat_card(name, label, value_path, detail_path, trend_path=None):
+    """A StatCard: label, big value, small detail; coloured by trend when given.
+
+    `weight: 1` (flex-grow) makes the three cards in the KPI row equal widths.
+    """
     return {
-        "id": component_id,
-        "component": "Change",
-        "text": _bind(text_path),
-        "trend": _bind(trend_path),
+        "id": f"stat_{name}",
+        "component": "StatCard",
+        "label": label,
+        "value": _bind(value_path),
+        "detail": _bind(detail_path),
+        "trend": _bind(trend_path) if trend_path else "flat",
+        "weight": 1,
     }
 
 
-def _kpi_card(name, label, value):
-    """A Card with a caption label above `value` (a component). Returns 4 components."""
-    return [
-        {"id": f"kpi_{name}", "component": "Card", "child": f"kpi_{name}_body"},
-        {
-            "id": f"kpi_{name}_body",
-            "component": "Column",
-            "children": [f"kpi_{name}_label", f"kpi_{name}_value"],
-        },
-        _text(f"kpi_{name}_label", label, "caption"),
-        {**value, "id": f"kpi_{name}_value"},
-    ]
-
-
-def _position_row(prefix):
-    """The components of one holding row, with ids starting with `prefix`.
-
-    Used as a template: paths are relative to each position. Each list on
-    the screen needs its own copy (a component can only have one parent),
-    hence the prefix. The row's id is f"{prefix}_row".
-    """
-    p = prefix
-    return [
-        {
-            "id": f"{p}_row",
-            "component": "Row",
-            "children": [f"{p}_name", f"{p}_spark", f"{p}_numbers"],
-            "justify": "spaceBetween",
-            "align": "center",
-        },
-        {"id": f"{p}_name", "component": "Column", "children": [f"{p}_ticker", f"{p}_shares"]},
-        _text(f"{p}_ticker", _bind("ticker")),
-        _text(f"{p}_shares", _bind("shares"), "caption"),
-        {
-            "id": f"{p}_spark",
-            "component": "Sparkline",
-            "points": _bind("sparkline"),
-            "trend": _bind("sparkline_trend"),
-            # flex-grow: the sparkline takes the space between name and numbers
-            "weight": 1,
-        },
-        {
-            "id": f"{p}_numbers",
-            "component": "Column",
-            "children": [f"{p}_value", f"{p}_day", f"{p}_weight", f"{p}_allocation"],
-            "align": "end",
-        },
-        _text(f"{p}_value", _bind("value")),
-        _change(f"{p}_day", "day", "day_trend"),
-        _text(f"{p}_weight", _bind("weight"), "caption"),
-        {"id": f"{p}_allocation", "component": "AllocationBar", "percent": _bind("weight_pct")},
-    ]
-
-
 def _kpi_row():
-    """The row of three KPI cards (total value, today, total gain/loss)."""
+    """Three equal StatCards: total value, today, total gain/loss."""
     return [
         {
             "id": "kpi_row",
             "component": "Row",
-            "children": ["kpi_value", "kpi_day", "kpi_pnl"],
-            "justify": "spaceBetween",
+            "children": ["stat_value", "stat_day", "stat_pnl"],
         },
-        *_kpi_card("value", "Total value", _text("_", _bind("/totals/value"))),
-        *_kpi_card("day", "Today", _change("_", "/totals/day", "/totals/day_trend")),
-        *_kpi_card(
-            "pnl", "Total gain/loss", _change("_", "/totals/pnl", "/totals/pnl_trend")
+        _stat_card("value", "Total value", "/totals/value", "/totals/count"),
+        _stat_card("day", "Today", "/totals/day_amount", "/totals/day_detail", "/totals/day_trend"),
+        _stat_card(
+            "pnl", "Total gain/loss", "/totals/pnl_amount", "/totals/pnl_detail", "/totals/pnl_trend"
         ),
     ]
 
 
+def _position_row(prefix):
+    """One HoldingRow, used as a template: paths are relative to each position.
+
+    Each list on screen needs its own row component (a component can only
+    have one parent), hence the prefix. The row's id is f"{prefix}_row".
+    """
+    return [
+        {
+            "id": f"{prefix}_row",
+            "component": "HoldingRow",
+            "ticker": _bind("ticker"),
+            "shares": _bind("shares"),
+            "points": _bind("sparkline"),
+            "sparkTrend": _bind("sparkline_trend"),
+            "value": _bind("value"),
+            "change": _bind("day"),
+            "changeTrend": _bind("day_trend"),
+            "share": _bind("weight_short"),
+            "sharePct": _bind("weight_pct"),
+        }
+    ]
+
+
+def _holdings_list(kind, title, path, prefix):
+    """A section title, the table's column headings, and one row per item at `path`.
+
+    Returns (child ids for the parent, components). The list's id is `kind`.
+    """
+    ids = [f"{kind}_title", f"{kind}_header", kind]
+    components = [
+        {"id": f"{kind}_title", "component": "SectionTitle", "text": title},
+        {"id": f"{kind}_header", "component": "HoldingsHeader"},
+        {
+            "id": kind,
+            "component": "Column",
+            "children": {"path": path, "componentId": f"{prefix}_row"},
+        },
+        *_position_row(prefix),
+    ]
+    return ids, components
+
+
+def _mode_badge():
+    """The demo/live badge, coloured by /mode."""
+    return {"id": "mode_badge", "component": "Badge", "text": _bind("/mode_note"), "tone": _bind("/mode")}
+
+
 def dashboard_components():
-    """The default dashboard layout: header, three KPI cards, one row per holding.
+    """The default dashboard: mode badge, three KPI cards, a one-line row per holding.
 
     Holding rows use a template, so the layout doesn't change with the number
-    of holdings. Paths inside the template are relative to each position.
+    of holdings.
     """
+    holdings_ids, holdings = _holdings_list("holdings", "Holdings", "/positions", "position")
     return [
         {
             "id": "root",
             "component": "Column",
-            "children": ["header", "kpi_row", "holdings_title", "holdings", "missing"],
+            "children": ["mode_badge", "kpi_row", *holdings_ids, "missing"],
         },
-        {"id": "header", "component": "Column", "children": ["title", "mode_note"]},
-        _text("title", "**Portfolio**"),
-        _text("mode_note", _bind("/mode_note"), "caption"),
+        _mode_badge(),
         *_kpi_row(),
-        _text("holdings_title", "**Holdings**"),
-        {
-            "id": "holdings",
-            "component": "Column",
-            "children": {"path": "/positions", "componentId": "position_row"},
-        },
-        *_position_row("position"),
+        *holdings,
         _text("missing", _bind("/missing_note"), "caption"),
     ]
 
@@ -308,9 +321,9 @@ def update_dashboard_message(summary, mode, history=None, surface_id=DEFAULT_SUR
 
 ANSWER_SURFACE_ID = "portfolio_answer"
 SECTION_TITLES = {
-    "holdings": "**Holdings**",
-    "movers": "**Biggest moves today**",
-    "focus": "**Selected holdings**",
+    "holdings": "Holdings",
+    "movers": "Biggest moves today",
+    "focus": "Selected holdings",
 }
 
 
@@ -332,23 +345,22 @@ def answer_data_model(summary, mode, history, plan):
             sections["movers"] = [formatted[t] for t in order[: section["limit"]]]
         elif section["kind"] == "focus":
             sections["focus"] = [formatted[t] for t in section["tickers"] if t in formatted]
-    model["answer"] = {"title": f"**{plan['title']}**", "summary": plan["summary"]}
+    model["answer"] = {"title": plan["title"], "summary": plan["summary"]}
     model["sections"] = sections
     return model
 
 
 def answer_components(plan):
-    """Components for an answer: a header, then each section the plan chose, in order."""
-    children = ["answer_header"]
+    """Components for an answer: the answer card, the mode badge, then each section in order."""
+    children = ["answer_card", "mode_badge"]
     components = [
         {
-            "id": "answer_header",
-            "component": "Column",
-            "children": ["answer_title", "answer_summary", "mode_note"],
+            "id": "answer_card",
+            "component": "AnswerCard",
+            "title": _bind("/answer/title"),
+            "summary": _bind("/answer/summary"),
         },
-        _text("answer_title", _bind("/answer/title")),
-        _text("answer_summary", _bind("/answer/summary")),
-        _text("mode_note", _bind("/mode_note"), "caption"),
+        _mode_badge(),
     ]
     for section in plan["sections"]:
         kind = section["kind"]
@@ -356,21 +368,12 @@ def answer_components(plan):
             children.append("kpi_row")
             components += _kpi_row()
             continue
-        list_id, path, prefix = (
-            ("holdings", "/positions", "position")
-            if kind == "holdings"
-            else (kind, f"/sections/{kind}", kind)
+        path, prefix = (
+            ("/positions", "position") if kind == "holdings" else (f"/sections/{kind}", kind)
         )
-        children += [f"{kind}_title", list_id]
-        components += [
-            _text(f"{kind}_title", SECTION_TITLES[kind]),
-            {
-                "id": list_id,
-                "component": "Column",
-                "children": {"path": path, "componentId": f"{prefix}_row"},
-            },
-            *_position_row(prefix),
-        ]
+        ids, parts = _holdings_list(kind, SECTION_TITLES[kind], path, prefix)
+        children += ids
+        components += parts
     children.append("missing")
     components.append(_text("missing", _bind("/missing_note"), "caption"))
     return [{"id": "root", "component": "Column", "children": children}, *components]

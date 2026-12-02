@@ -152,7 +152,15 @@ def test_ask_without_ai_falls_back(client):
     assert body["fallback"] is True
     assert "switched on" in body["reason"]
     root = body["messages"][0]["createSurface"]["components"][0]
-    assert root["children"] == ["answer_header", "kpi_row", "holdings_title", "holdings", "missing"]
+    assert root["children"] == [
+        "answer_card",
+        "mode_badge",
+        "kpi_row",
+        "holdings_title",
+        "holdings_header",
+        "holdings",
+        "missing",
+    ]
 
 
 def test_ask_with_bad_ai_reply_falls_back(client, monkeypatch):
