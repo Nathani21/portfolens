@@ -1,11 +1,17 @@
-"""Gemini provider: the only module that calls the AI over the network.
+"""AI providers: the only module that calls an AI over the network.
 
 Like prices.py for market data, this keeps network code out of the pure
 logic modules. agent.py receives a client with a `generate(prompt, schema)`
-method and never imports the SDK.
+method and never knows which provider is behind it.
+
+Providers: OpenRouter (plain HTTPS, OpenAI-style chat completions) and
+Google Gemini (google-genai SDK).
 """
 
+import json
 import os
+import urllib.error
+import urllib.request
 
 DEFAULT_TIMEOUT_MS = 15_000
 MIN_TIMEOUT_MS = 1_000
@@ -44,8 +50,82 @@ class GeminiClient:
         return response.text
 
 
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+MAX_ERROR_DETAIL = 200
+
+
+class LLMError(Exception):
+    """An AI provider call failed. The message never contains the API key."""
+
+
+def post_json(url, headers, body, timeout_s):
+    """POST JSON and return the parsed reply. Raises LLMError with a safe message.
+
+    The key travels in a header, so it can't appear in the URL or in errors.
+    """
+    data = json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        detail = error.read(MAX_ERROR_DETAIL).decode("utf-8", "replace")
+        raise LLMError(f"HTTP {error.code}: {detail}") from None
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise LLMError(f"Could not reach the AI service: {error}") from None
+    except json.JSONDecodeError:
+        raise LLMError("The AI service sent a reply that wasn't JSON.") from None
+
+
+def strip_code_fence(text):
+    """Remove a ```json ... ``` wrapper some models add around JSON."""
+    text = text.strip()
+    if text.startswith("```") and text.endswith("```"):
+        text = text[3:-3].strip()
+        if text.lower().startswith("json"):
+            text = text[4:]
+    return text.strip()
+
+
+class OpenRouterClient:
+    """Calls a model on OpenRouter with a JSON schema response format."""
+
+    def __init__(self, api_key, model, timeout_ms=DEFAULT_TIMEOUT_MS, post=post_json):
+        """`post(url, headers, body, timeout_s)` returns parsed JSON; tests pass a fake."""
+        self._api_key = api_key
+        self._model = model
+        self._timeout_s = timeout_ms / 1000
+        self._post = post
+
+    def generate(self, prompt, schema):
+        """Return the model's reply text, which should be JSON matching `schema`."""
+        body = {
+            "model": self._model,
+            "messages": [{"role": "user", "content": prompt}],
+            "response_format": {
+                "type": "json_schema",
+                # strict=False: our schema has optional fields; parse_plan checks the reply anyway
+                "json_schema": {"name": "plan", "strict": False, "schema": schema},
+            },
+            # only route to models that support response_format
+            "provider": {"require_parameters": True},
+        }
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        reply = self._post(OPENROUTER_URL, headers, body, self._timeout_s)
+        try:
+            content = reply["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise LLMError("The AI service's reply had no message.") from None
+        if not isinstance(content, str):
+            raise LLMError("The AI service's reply had no text.")
+        return strip_code_fence(content)
+
+
 def timeout_from_env(value):
-    """GEMINI_TIMEOUT_MS as a whole number of ms within limits; anything else -> default."""
+    """A *_TIMEOUT_MS value as a whole number of ms within limits; anything else -> default."""
     try:
         timeout_ms = int(str(value).strip())
     except (TypeError, ValueError):
@@ -53,9 +133,19 @@ def timeout_from_env(value):
     return min(max(timeout_ms, MIN_TIMEOUT_MS), MAX_TIMEOUT_MS)
 
 
-def make_planner_client(env=None, client_factory=_sdk_client):
-    """A GeminiClient when GEMINI_API_KEY and GEMINI_MODEL are both set, else None."""
+def make_planner_client(env=None, client_factory=_sdk_client, post=post_json):
+    """The AI client to use, or None when AI answers are off.
+
+    OpenRouter when OPENROUTER_API_KEY and OPENROUTER_MODEL are set, otherwise
+    Gemini when GEMINI_API_KEY and GEMINI_MODEL are set, otherwise None.
+    """
     env = os.environ if env is None else env
+    api_key = env.get("OPENROUTER_API_KEY", "").strip()
+    model = env.get("OPENROUTER_MODEL", "").strip()
+    if api_key and model:
+        timeout_ms = timeout_from_env(env.get("OPENROUTER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS))
+        return OpenRouterClient(api_key, model, timeout_ms, post)
+
     api_key = env.get("GEMINI_API_KEY", "").strip()
     model = env.get("GEMINI_MODEL", "").strip()
     if not (api_key and model):
