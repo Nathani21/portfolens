@@ -51,6 +51,8 @@ Ask a question ("What moved most today?") and an AI chooses how to arrange the d
 
 With neither set, the ask box shows the full dashboard and says AI answers are off. New Google AI Studio keys (starting `AQ.`) are currently rejected by the Gemini API with `401 ACCESS_TOKEN_TYPE_UNSUPPORTED`, a known Google-side issue, which is why OpenRouter was added.
 
+**Live site:** AI answers are on, using OpenRouter's free models (`openrouter/free`), because new Gemini keys are currently rejected.
+
 **Try it locally:** stop uvicorn (Ctrl+C), set the variables in the same terminal, then start uvicorn again. The AI client is created when the backend starts, so variables set while it's running have no effect. Check that `http://127.0.0.1:8000/health` shows `"ai": "on"`.
 
 **Speed:** `openrouter/free` picks an available free model, and free models share capacity, so an answer can take several seconds. After 15 seconds (configurable) the full dashboard is shown instead.
