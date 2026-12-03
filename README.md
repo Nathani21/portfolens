@@ -38,12 +38,27 @@ Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
 
 ## AI answers
 
-Portfolens can ask Google Gemini to arrange the dashboard around a question ("What moved most today?"). Gemini only chooses which sections to show plus a title and summary; every number comes from Portfolens's own code.
+Ask a question ("What moved most today?") and an AI chooses how to arrange the dashboard: which sections to show (summary cards, all holdings, biggest moves, or specific holdings), plus a short title and a one-sentence summary.
 
-**Status (v1.0):** switched off on the live site. New Google AI Studio keys (starting `AQ.`) are currently rejected by the Gemini API with `401 ACCESS_TOKEN_TYPE_UNSUPPORTED`, a known Google-side issue. Until that's fixed, the ask box shows the full dashboard and says why. Turning it on needs no code change: set `GEMINI_API_KEY` and `GEMINI_MODEL` on the backend.
+**Where the numbers come from:** every price, value and percentage on screen is calculated by Portfolens. The AI never supplies figures: a title containing digits is replaced and a summary containing digits is dropped. The summary is still AI-written text, so it can be wrong; for example, it could describe a move in words that doesn't match the numbers below it. Trust the numbers, not the sentence.
 
-To try it locally, set both in the terminal that runs uvicorn, then check `http://127.0.0.1:8000/health` shows `"ai": "on"`.
+**Providers:** set one pair of environment variables on the backend.
 
-**Limits:** each visitor gets 5 questions a minute and 30 a day; the whole site gets 20 a minute and 200 a day (configurable with the `ASK_*` environment variables).
+| Provider | Variables |
+|---|---|
+| OpenRouter (used first if set) | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (e.g. `openrouter/free`), optional `OPENROUTER_TIMEOUT_MS` |
+| Google Gemini | `GEMINI_API_KEY`, `GEMINI_MODEL`, optional `GEMINI_TIMEOUT_MS` |
 
-**Privacy:** on Gemini's free tier, Google may use prompts to improve its products. Portfolens only sends your question and the demo holdings, so don't type anything personal into the ask box.
+With neither set, the ask box shows the full dashboard and says AI answers are off. New Google AI Studio keys (starting `AQ.`) are currently rejected by the Gemini API with `401 ACCESS_TOKEN_TYPE_UNSUPPORTED`, a known Google-side issue, which is why OpenRouter was added.
+
+**Try it locally:** stop uvicorn (Ctrl+C), set the variables in the same terminal, then start uvicorn again. The AI client is created when the backend starts, so variables set while it's running have no effect. Check that `http://127.0.0.1:8000/health` shows `"ai": "on"`.
+
+**Speed:** `openrouter/free` picks an available free model, and free models share capacity, so an answer can take several seconds. After 15 seconds (configurable) the full dashboard is shown instead.
+
+**Limits:**
+- Per IP address: 5 questions a minute and 30 a day. People sharing one IP address (an office or a mobile network) share this allowance.
+- Whole site: 20 a minute and 200 a day by default. The live site sets `ASK_GLOBAL_PER_DAY=45` to stay under OpenRouter's free cap of 50 requests a day.
+- Configure them with `ASK_PER_CLIENT_PER_MINUTE`, `ASK_PER_CLIENT_PER_DAY`, `ASK_GLOBAL_PER_MINUTE` and `ASK_GLOBAL_PER_DAY`.
+- Counters live in the backend's memory: they reset when it restarts (Render's free plan restarts it after idling), and each backend process counts separately. They guard the free AI quota against casual overuse; they are not a hard budget.
+
+**Privacy:** Portfolens sends the AI only your question and the demo portfolio. Free AI tiers may log prompts or use them to improve their models, so don't type anything personal into the ask box.
