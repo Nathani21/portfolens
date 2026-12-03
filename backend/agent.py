@@ -1,11 +1,11 @@
 """The agent: turns a question into a plan of dashboard sections.
 
-Gemini only chooses WHICH sections to show and writes a short title and
+The AI only chooses WHICH sections to show and writes a short title and
 one-sentence summary. It never writes numbers: every figure on screen comes
-from our own code, and a summary containing digits is dropped. If Gemini
+from our own code, and a summary containing digits is dropped. If the AI
 fails or returns something we can't use, the default dashboard is shown.
 
-Pure logic: the Gemini network client lives in llm.py and is passed in.
+Pure logic: the AI network clients live in llm.py; one is passed in.
 """
 
 import copy
@@ -23,7 +23,7 @@ MAX_SUMMARY_LENGTH = 200
 DEFAULT_MOVERS_LIMIT = 3
 MAX_MOVERS_LIMIT = 10
 
-# Sent to Gemini as the structured-output schema, so its reply is JSON in this shape.
+# Sent to the AI as the structured-output schema, so its reply is JSON in this shape.
 PLAN_SCHEMA = {
     "type": "object",
     "properties": {
@@ -122,7 +122,7 @@ def _focus_tickers(value, known_tickers):
 
 
 def parse_plan(text, known_tickers):
-    """Turn Gemini's JSON reply into a safe plan. Raises PlanError.
+    """Turn the AI's JSON reply into a safe plan. Raises PlanError.
 
     Unknown or repeated section kinds are skipped, focus keeps only tickers
     the user actually holds, and a summary with digits is dropped. The plan
@@ -171,7 +171,7 @@ def parse_plan(text, known_tickers):
 
 
 def build_prompt(question, positions):
-    """The instructions for Gemini: the holdings, the section kinds, and the question."""
+    """The instructions for the AI: the holdings, the section kinds, and the question."""
     holdings = "\n".join(
         f"- {p['ticker']}: {(p['weight_pct'] or 0):.1f}% of the portfolio, "
         f"today {(p['day_change_pct'] or 0):+.2f}%"
@@ -210,7 +210,7 @@ def plan_answer(question, positions, client):
     try:
         text = client.generate(build_prompt(question, positions), PLAN_SCHEMA)
     except Exception as error:  # noqa: BLE001 - any SDK or network failure shows the dashboard
-        logger.warning("Gemini call failed: %s: %s", type(error).__name__, error)
+        logger.warning("AI call failed: %s: %s", type(error).__name__, error)
         return fallback_plan(), "The AI couldn't answer right now, so here's the full dashboard."
     try:
         plan = parse_plan(text, {p["ticker"] for p in positions})
