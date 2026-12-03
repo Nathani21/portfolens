@@ -35,3 +35,15 @@ $env:FINNHUB_API_KEY = "your-finnhub-key"
 $env:MASSIVE_API_KEY = "your-massive-key"
 ```
 Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
+
+## AI answers
+
+Portfolens can ask Google Gemini to arrange the dashboard around a question ("What moved most today?"). Gemini only chooses which sections to show plus a title and summary; every number comes from Portfolens's own code.
+
+**Status (v1.0):** switched off on the live site. New Google AI Studio keys (starting `AQ.`) are currently rejected by the Gemini API with `401 ACCESS_TOKEN_TYPE_UNSUPPORTED`, a known Google-side issue. Until that's fixed, the ask box shows the full dashboard and says why. Turning it on needs no code change: set `GEMINI_API_KEY` and `GEMINI_MODEL` on the backend.
+
+To try it locally, set both in the terminal that runs uvicorn, then check `http://127.0.0.1:8000/health` shows `"ai": "on"`.
+
+**Limits:** each visitor gets 5 questions a minute and 30 a day; the whole site gets 20 a minute and 200 a day (configurable with the `ASK_*` environment variables).
+
+**Privacy:** on Gemini's free tier, Google may use prompts to improve its products. Portfolens only sends your question and the demo holdings, so don't type anything personal into the ask box.
