@@ -35,3 +35,32 @@ $env:FINNHUB_API_KEY = "your-finnhub-key"
 $env:MASSIVE_API_KEY = "your-massive-key"
 ```
 Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
+
+## AI answers
+
+Ask a question ("What moved most today?") and an AI chooses how to arrange the dashboard: which sections to show (summary cards, all holdings, biggest moves, or specific holdings), plus a short title and a one-sentence summary.
+
+**Where the numbers come from:** every price, value and percentage on screen is calculated by Portfolens. The AI never supplies figures: a title containing digits is replaced and a summary containing digits is dropped. The summary is still AI-written text, so it can be wrong; for example, it could describe a move in words that doesn't match the numbers below it. Trust the numbers, not the sentence.
+
+**Providers:** set one pair of environment variables on the backend.
+
+| Provider | Variables |
+|---|---|
+| OpenRouter (used first if set) | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (e.g. `openrouter/free`), optional `OPENROUTER_TIMEOUT_MS` |
+| Google Gemini | `GEMINI_API_KEY`, `GEMINI_MODEL`, optional `GEMINI_TIMEOUT_MS` |
+
+With neither set, the ask box shows the full dashboard and says AI answers are off. New Google AI Studio keys (starting `AQ.`) are currently rejected by the Gemini API with `401 ACCESS_TOKEN_TYPE_UNSUPPORTED`, a known Google-side issue, which is why OpenRouter was added.
+
+**Live site:** AI answers are on, using OpenRouter's free models (`openrouter/free`), because new Gemini keys are currently rejected.
+
+**Try it locally:** stop uvicorn (Ctrl+C), set the variables in the same terminal, then start uvicorn again. The AI client is created when the backend starts, so variables set while it's running have no effect. Check that `http://127.0.0.1:8000/health` shows `"ai": "on"`.
+
+**Speed:** `openrouter/free` picks an available free model, and free models share capacity, so an answer can take several seconds. After 15 seconds (configurable) the full dashboard is shown instead.
+
+**Limits:**
+- Per IP address: 5 questions a minute and 30 a day. People sharing one IP address (an office or a mobile network) share this allowance.
+- Whole site: 20 a minute and 200 a day by default. The live site sets `ASK_GLOBAL_PER_DAY=45` to stay under OpenRouter's free cap of 50 requests a day.
+- Configure them with `ASK_PER_CLIENT_PER_MINUTE`, `ASK_PER_CLIENT_PER_DAY`, `ASK_GLOBAL_PER_MINUTE` and `ASK_GLOBAL_PER_DAY`.
+- Counters live in the backend's memory: they reset when it restarts (Render's free plan restarts it after idling), and each backend process counts separately. They guard the free AI quota against casual overuse; they are not a hard budget.
+
+**Privacy:** Portfolens sends the AI only your question and the demo portfolio. Free AI tiers may log prompts or use them to improve their models, so don't type anything personal into the ask box.
