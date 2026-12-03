@@ -14,6 +14,7 @@ from prices import (
     make_price_service,
     parse_tickers,
 )
+from local_env import load_local_env
 from rate_limit import RateLimiter, client_key, limits_from_env
 from ui_builders import (
     create_answer_messages,
@@ -22,6 +23,7 @@ from ui_builders import (
 )
 
 app = FastAPI(title="Portfolens API")
+load_local_env()  # before anything reads keys; real environment variables win
 prices, PRICE_MODE = make_price_service()
 planner = make_planner_client()
 limiter = RateLimiter(limits_from_env())
