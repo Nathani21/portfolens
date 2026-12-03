@@ -10,6 +10,7 @@ Google Gemini (google-genai SDK).
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -77,14 +78,16 @@ def post_json(url, headers, body, timeout_s):
         raise LLMError("The AI service sent a reply that wasn't JSON.") from None
 
 
+# An opening fence of 3+ backticks with an optional language tag, the content,
+# then a closing fence at least as long as the opening one.
+_CODE_FENCE = re.compile(r"^(`{3,})(?!`)[ \t]*[A-Za-z0-9_-]*[ \t]*\n?(.*?)\n?[ \t]*\1`*$", re.DOTALL)
+
+
 def strip_code_fence(text):
-    """Remove a ```json ... ``` wrapper some models add around JSON."""
+    """Remove a ```json ... ``` wrapper (any fence of 3+ backticks) some models add around JSON."""
     text = text.strip()
-    if text.startswith("```") and text.endswith("```"):
-        text = text[3:-3].strip()
-        if text.lower().startswith("json"):
-            text = text[4:]
-    return text.strip()
+    match = _CODE_FENCE.match(text)
+    return match.group(2).strip() if match else text
 
 
 class OpenRouterClient:

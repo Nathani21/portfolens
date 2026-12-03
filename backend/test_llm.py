@@ -1,11 +1,11 @@
-import pytest
-
-from agent import FALLBACK_PLAN, plan_answer
 import io
 import json
 import urllib.error
 
+import pytest
+
 import llm
+from agent import FALLBACK_PLAN, plan_answer
 from llm import (
     DEFAULT_TIMEOUT_MS,
     OPENROUTER_URL,
@@ -204,10 +204,19 @@ def test_openrouter_reply_without_text_raises(reply):
         ('```json\n{"a": 1}\n```', '{"a": 1}'),
         ('```\n{"a": 1}\n```', '{"a": 1}'),
         ('  {"a": 1}  ', '{"a": 1}'),
+        ('````json\n{"a": 1}\n````', '{"a": 1}'),
+        ('```JSON\n{"a": 1}\n`````', '{"a": 1}'),
+        ('```{"a": 1}```', '{"a": 1}'),
+        ('````\n{"a": 1}\n```', '````\n{"a": 1}\n```'),
     ],
 )
 def test_strip_code_fence(text, expected):
     assert strip_code_fence(text) == expected
+
+
+def test_four_backtick_fence_still_parses():
+    """Regression: a 4-backtick fence used to leave a stray backtick at each end."""
+    assert json.loads(strip_code_fence('````json\n{"ok": true}\n````')) == {"ok": True}
 
 
 def test_openrouter_fenced_reply_still_parses():
