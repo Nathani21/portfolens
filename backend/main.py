@@ -1,10 +1,15 @@
 """Portfolens API."""
 
+import os
+
 from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from agent import clean_question, plan_answer
+from agent import clean_question
+from answers import answer_question
+from layout_agent import layout_from_env
 from llm import make_planner_client
+from local_env import load_local_env
 from portfolio import DEMO_HOLDINGS, portfolio_summary
 from prices import (
     InvalidTicker,
@@ -14,10 +19,8 @@ from prices import (
     make_price_service,
     parse_tickers,
 )
-from local_env import load_local_env
 from rate_limit import RateLimiter, client_key, limits_from_env
 from ui_builders import (
-    create_answer_messages,
     create_dashboard_messages,
     update_dashboard_message,
 )
@@ -26,6 +29,8 @@ app = FastAPI(title="Portfolens API")
 load_local_env()  # before anything reads keys; real environment variables win
 prices, PRICE_MODE = make_price_service()
 planner = make_planner_client()
+# "plan": the AI picks ready-made sections. "a2ui": the AI writes the components.
+AI_LAYOUT = layout_from_env(os.environ.get("AI_LAYOUT"))
 limiter = RateLimiter(limits_from_env())
 
 
@@ -103,8 +108,9 @@ class Question(BaseModel):
 def ask(body: Question, request: Request):
     """Answer a question with A2UI messages for a surface the AI arranged.
 
-    The AI only picks sections; all numbers come from our code. If the AI is
-    off or its reply is unusable, the full dashboard comes back with a reason.
+    AI_LAYOUT decides whether the AI picks sections or writes the components;
+    either way all numbers come from our code. If the AI is off or its reply
+    is unusable, the full dashboard comes back with a reason.
     When the AI is on, questions are rate limited (429 with a message).
     """
     try:
@@ -120,12 +126,7 @@ def ask(body: Question, request: Request):
         if refusal:
             raise HTTPException(status_code=429, detail=refusal)
     summary, history = load_portfolio()
-    plan, reason = plan_answer(question, summary["positions"], planner)
-    return {
-        "messages": create_answer_messages(summary, PRICE_MODE, history, plan),
-        "fallback": reason is not None,
-        "reason": reason,
-    }
+    return answer_question(question, summary, PRICE_MODE, history, planner, AI_LAYOUT)
 
 
 def load_portfolio():

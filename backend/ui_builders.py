@@ -466,3 +466,61 @@ def check_components(components):
         for child_id in _child_ids(component):
             if not isinstance(child_id, str) or child_id not in ids:
                 raise ValueError(f"{component['id']}: child {child_id!r} doesn't exist.")
+
+
+# --- Answers laid out by the AI itself (layout_agent.py, AI_LAYOUT=a2ui) ---
+
+def layout_data_model(summary, mode, history, title, text):
+    """The dashboard data model plus /stocks (each holding by ticker) and the answer text.
+
+    The AI binds to /stocks/TICKER/... so its components can pick holdings by name.
+    """
+    model = dashboard_data_model(summary, mode, history)
+    model["stocks"] = {p["ticker"]: p for p in model["positions"]}
+    model["answer"] = {"title": title, "summary": text}
+    return model
+
+
+def binding_paths(model):
+    """Every path the AI may bind to: each value under /totals and /stocks/TICKER."""
+    paths = {f"/totals/{key}" for key in model["totals"]}
+    for ticker, fields in model["stocks"].items():
+        paths.update(f"/stocks/{ticker}/{key}" for key in fields)
+    return paths
+
+
+def layout_answer_components(ai_components, content_id="content"):
+    """Our answer card, mode badge and missing note around the AI's checked components."""
+    return [
+        {
+            "id": "root",
+            "component": "Column",
+            "children": ["answer_card", "mode_badge", content_id, "missing"],
+        },
+        {
+            "id": "answer_card",
+            "component": "AnswerCard",
+            "title": _bind("/answer/title"),
+            "summary": _bind("/answer/summary"),
+        },
+        _mode_badge(),
+        *ai_components,
+        _text("missing", _bind("/missing_note"), "caption"),
+    ]
+
+
+def create_layout_answer_messages(model, ai_components, surface_id=ANSWER_SURFACE_ID):
+    """A2UI messages for an AI-written layout: one createSurface. `model` from layout_data_model."""
+    components = layout_answer_components(ai_components)
+    check_components(components)
+    return [
+        {
+            "version": A2UI_VERSION,
+            "createSurface": {
+                "surfaceId": surface_id,
+                "catalogId": PORTFOLENS_CATALOG_ID,
+                "components": components,
+                "dataModel": model,
+            },
+        }
+    ]
