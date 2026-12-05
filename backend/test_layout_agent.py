@@ -434,3 +434,44 @@ def test_one_bound_text_is_enough():
 
 def test_prompt_asks_for_data():
     assert "always show some data" in build_layout_prompt("q", SUMMARY["positions"], PATHS)
+
+
+# --- CodeRabbit review fixes ---
+
+@pytest.mark.parametrize("component_type", [[], {}, ["Column"], {"type": "Column"}, 7, None])
+def test_non_string_component_type_is_rejected_not_crashed(component_type):
+    """Regression: an unhashable type ([] or {}) raised TypeError and could reach /ask as a 500."""
+    with pytest.raises(LayoutError, match="isn't allowed"):
+        parse([{"id": "content", "component": component_type}])
+
+
+@pytest.mark.parametrize(
+    "component, missing",
+    [
+        ({"id": "s", "component": "StatCard", "label": "x", "trend": bind("/totals/day_trend")}, "value"),
+        ({"id": "s", "component": "StatCard", "value": bind("/totals/value")}, "label"),
+        ({"id": "s", "component": "HoldingRow", "ticker": bind("/stocks/AAPL/ticker")}, "value, change"),
+        ({"id": "s", "component": "Text", "variant": "caption"}, "text"),
+        ({"id": "s", "component": "SectionTitle"}, "text"),
+    ],
+)
+def test_components_that_would_draw_blank_are_rejected(component, missing):
+    """Regression: a StatCard with only a trend passed and drew an empty tile."""
+    layout = [{"id": "content", "component": "Column", "children": ["s", "v"]}, component, VALUE]
+    with pytest.raises(LayoutError, match=f"needs {missing}"):
+        parse(layout)
+
+
+def test_unexpected_crash_in_checks_falls_back(monkeypatch, caplog):
+    """Defence in depth: any bug in parse_layout gives the dashboard, never a 500."""
+    import layout_agent
+
+    def boom(text, allowed_paths):
+        raise KeyError("bug")
+
+    monkeypatch.setattr(layout_agent, "parse_layout", boom)
+    with caplog.at_level("ERROR", logger="layout_agent"):
+        layout, reason = layout_answer("q", SUMMARY["positions"], PATHS, FakeClient(reply(GOOD)))
+    assert layout is None
+    assert "layout couldn't be used" in reason
+    assert "AI layout check crashed" in caplog.text

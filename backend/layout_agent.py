@@ -64,6 +64,13 @@ AI_COMPONENTS = {
     },
 }
 TRENDS = {"up", "down", "flat"}
+# Without these a component draws blank (e.g. a StatCard with no value).
+REQUIRED = {
+    "Text": ("text",),
+    "SectionTitle": ("text",),
+    "StatCard": ("label", "value"),
+    "HoldingRow": ("ticker", "value", "change"),
+}
 
 # Sent to the AI as the structured-output schema. Component properties are
 # open here and checked by parse_layout, so one schema covers every type.
@@ -154,7 +161,7 @@ def _clean_component(raw, allowed_paths):
         raise LayoutError(f"Invalid component id {component_id!r}.")
     if component_id in RESERVED_IDS:
         raise LayoutError(f"The id {component_id!r} is reserved.")
-    if component_type not in AI_COMPONENTS:
+    if not isinstance(component_type, str) or component_type not in AI_COMPONENTS:
         raise LayoutError(f"{component_id}: component type {component_type!r} isn't allowed.")
 
     clean = {"id": component_id, "component": component_type}
@@ -166,6 +173,9 @@ def _clean_component(raw, allowed_paths):
         match = _STOCK_PATH.match(path or "")
         if match:
             stocks.add(match.group(1))
+    missing = [prop for prop in REQUIRED.get(component_type, ()) if prop not in clean]
+    if missing:
+        raise LayoutError(f"{component_id}: a {component_type} needs {', '.join(missing)}.")
     if len(stocks) > 1:
         raise LayoutError(f"{component_id} mixes data from {', '.join(sorted(stocks))}.")
     if "weight" in raw:
@@ -359,4 +369,6 @@ def layout_answer(question, positions, allowed_paths, client):
         return parse_layout(text, allowed_paths), None
     except LayoutError as error:
         logger.warning("AI layout rejected: %s", error)
-        return None, "The AI's layout couldn't be used, so here's the full dashboard."
+    except Exception:  # a bug in our checks must never turn into a 500
+        logger.exception("AI layout check crashed")
+    return None, "The AI's layout couldn't be used, so here's the full dashboard."
