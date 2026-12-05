@@ -16,6 +16,7 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "prices", PriceService(demo, demo))
     monkeypatch.setattr(main, "PRICE_MODE", "demo")
     monkeypatch.setattr(main, "planner", None)
+    monkeypatch.setattr(main, "AI_LAYOUT", "plan")  # even if backend/.env says a2ui
     monkeypatch.setattr(main, "limiter", RateLimiter())
     return TestClient(main.app)
 
@@ -145,6 +146,26 @@ def test_ask_with_ai_plan(client, monkeypatch):
     surface = body["messages"][0]["createSurface"]
     assert surface["surfaceId"] == "portfolio_answer"
     assert len(surface["dataModel"]["sections"]["movers"]) == 2
+
+
+def test_ask_with_ai_layout(client, monkeypatch):
+    reply = json.dumps(
+        {
+            "title": "Apple",
+            "summary": "Apple moved.",
+            "components": [
+                {"id": "content", "component": "Column", "children": ["apple"]},
+                {"id": "apple", "component": "Text", "text": {"@path": "/stocks/AAPL/value"}},
+            ],
+        }
+    )
+    monkeypatch.setattr(main, "planner", FakePlanner(reply))
+    monkeypatch.setattr(main, "AI_LAYOUT", "a2ui")
+    body = client.post("/ask", json={"question": "How is Apple?"}).json()
+    assert body["fallback"] is False
+    surface = body["messages"][0]["createSurface"]
+    assert surface["components"][0]["children"] == ["answer_card", "mode_badge", "content", "missing"]
+    assert surface["dataModel"]["stocks"]["AAPL"]["ticker"] == "AAPL"
 
 
 def test_ask_without_ai_falls_back(client):
