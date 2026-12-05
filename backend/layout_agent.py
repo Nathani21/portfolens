@@ -173,7 +173,8 @@ def _clean_component(raw, allowed_paths):
         match = _STOCK_PATH.match(path or "")
         if match:
             stocks.add(match.group(1))
-    missing = [prop for prop in REQUIRED.get(component_type, ()) if prop not in clean]
+    # Text emptied by cleaning (e.g. "Q4" -> "") counts as missing; bindings are kept.
+    missing = [prop for prop in REQUIRED.get(component_type, ()) if clean.get(prop, "") == ""]
     if missing:
         raise LayoutError(f"{component_id}: a {component_type} needs {', '.join(missing)}.")
     if len(stocks) > 1:
