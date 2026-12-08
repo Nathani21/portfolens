@@ -29,11 +29,10 @@ npm install
 npm run dev
 ```
 
-Without API keys the backend runs in **demo mode** with made-up prices for AAPL, MSFT, NVDA, GOOGL and AMZN. For live prices, set both keys in the terminal before starting it:
-```
-$env:FINNHUB_API_KEY = "your-finnhub-key"
-$env:MASSIVE_API_KEY = "your-massive-key"
-```
+Without API keys the backend runs in **demo mode** with made-up prices for AAPL, MSFT, NVDA, GOOGL and AMZN. For live prices, copy `backend/.env.example` to `backend/.env` (git-ignored) and fill in `FINNHUB_API_KEY` and `MASSIVE_API_KEY`, then start uvicorn. Real environment variables win over the file.
+
+Live prices are for local use only: the free Finnhub and Massive plans are personal-use licences, so the public site shows demo prices.
+
 Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
 
 ## AI answers
@@ -51,9 +50,15 @@ Ask a question ("What moved most today?") and an AI chooses how to arrange the d
 
 With neither set, the ask box shows the full dashboard and says AI answers are off. New Google AI Studio keys (starting `AQ.`) are currently rejected by the Gemini API with `401 ACCESS_TOKEN_TYPE_UNSUPPORTED`, a known Google-side issue, which is why OpenRouter was added.
 
+**Layout modes (`AI_LAYOUT`):**
+- `plan` (default): the AI picks from four ready-made sections (summary cards, all holdings, biggest moves, specific holdings).
+- `a2ui`: the AI writes the A2UI components itself, from nine of Portfolens's components. Every component is checked before it's drawn: only allowed types and properties, numbers only through bindings to Portfolens's data (words containing digits are removed), one holding per component, and some data on screen. Anything unusable shows the full dashboard instead, and the backend logs why (`AI layout rejected: ...`).
+
+The live site uses `a2ui`.
+
 **Live site:** AI answers are on, using OpenRouter's free models (`openrouter/free`), because new Gemini keys are currently rejected.
 
-**Try it locally:** stop uvicorn (Ctrl+C), set the variables in the same terminal, then start uvicorn again. The AI client is created when the backend starts, so variables set while it's running have no effect. Check that `http://127.0.0.1:8000/health` shows `"ai": "on"`.
+**Try it locally:** put the variables in `backend/.env` (see above), then restart uvicorn. The AI client is created when the backend starts, so changes need a restart. Check that `http://127.0.0.1:8000/health` shows `"ai": "on"`.
 
 **Speed:** `openrouter/free` picks an available free model, and free models share capacity, so an answer can take several seconds. After 15 seconds (configurable) the full dashboard is shown instead.
 
