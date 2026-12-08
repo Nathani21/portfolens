@@ -205,8 +205,12 @@ export const SectionTitle = createComponentImplementation(SectionTitleApi, ({ pr
 
 // Column widths shared by the header and every row. On narrow screens the
 // sparkline and share columns hide, so the rest still fits.
+// Shared by the header and every row so the columns line up. Numbers are
+// right-aligned; the share column gets extra left padding so "Today" and
+// "Share" don't run together. Nothing in a row may refuse to wrap: a cell
+// wider than its share would widen that row's column but not the header's.
 const ROW_GRID =
-  "grid grid-cols-[1.2fr_1fr_1.3fr] md:grid-cols-[1.3fr_1.6fr_1fr_1.3fr_1.3fr] items-center gap-4 px-5";
+  "grid grid-cols-[1.2fr_1fr_1.3fr] md:grid-cols-[1.2fr_1.3fr_1fr_1.5fr_1.1fr] items-center gap-x-4 md:gap-x-6 px-5";
 
 /** The holdings table's column headings. */
 export const HoldingsHeaderApi = {
@@ -222,7 +226,7 @@ export const HoldingsHeader = createComponentImplementation(HoldingsHeaderApi, (
     <span className="hidden md:block">30 days</span>
     <span className="text-right">Value</span>
     <span className="text-right">Today</span>
-    <span className="hidden md:block">Share of portfolio</span>
+    <span className="hidden md:block md:pl-4">Share</span>
   </div>
 ));
 
@@ -257,7 +261,7 @@ export const HoldingRow = createComponentImplementation(HoldingRowApi, ({ props 
       </div>
       <span className="text-right font-mono text-neutral-100">{props.value}</span>
       <span className={`text-right font-mono text-sm ${changeColor}`}>{props.change}</span>
-      <div className="hidden items-center gap-3 md:flex">
+      <div className="hidden items-center gap-3 md:flex md:pl-4">
         <div
           className="h-1.5 flex-1 overflow-hidden rounded-full bg-neutral-800"
           role="meter"
