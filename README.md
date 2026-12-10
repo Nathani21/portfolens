@@ -52,7 +52,7 @@ With neither set, the ask box shows the full dashboard and says AI answers are o
 
 **Layout modes (`AI_LAYOUT`):**
 - `plan` (default): the AI picks from four ready-made sections (summary cards, all holdings, biggest moves, specific holdings).
-- `a2ui`: the AI writes the A2UI components itself, from nine of Portfolens's components. Every component is checked before it's drawn: only allowed types and properties, numbers only through bindings to Portfolens's data (words containing digits are removed), one holding per component, and some data on screen. Anything unusable shows the full dashboard instead, and the backend logs why (`AI layout rejected: ...`).
+- `a2ui`: the AI writes the A2UI components itself, from nine of Portfolens's components. Every component is checked before it's drawn: only allowed types and properties; figures only through bindings to Portfolens's data (any word the AI writes that contains a digit is removed, though it could still spell a number out in words); one holding per component; required properties present; and at least one data binding. A layout that fails a check shows the full dashboard instead, and the backend logs why (`AI layout rejected: ...`).
 
 The live site uses `a2ui`.
 
