@@ -278,6 +278,35 @@ def test_bad_holdings_dont_use_up_a_question(client, monkeypatch):
     assert client.post("/ask", json={"question": "What moved?"}, headers=visitor).status_code == 200
 
 
+
+def test_refused_questions_fetch_no_prices(client, monkeypatch):
+    """Holdings are checked before the rate limit, but prices are only fetched after it."""
+    real = main.prices
+    calls = []
+
+    class CountingPrices:
+        def quotes(self, tickers):
+            calls.append("quotes")
+            return real.quotes(tickers)
+
+        def history(self, ticker, days):
+            return real.history(ticker, days)
+
+    monkeypatch.setattr(main, "prices", CountingPrices())
+    monkeypatch.setattr(main, "planner", FakePlanner(PLAN_REPLY))
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 1}))
+    visitor = {"X-Forwarded-For": "203.0.113.10"}
+    assert client.post("/ask", json={"question": "What moved?"}, headers=visitor).status_code == 200
+    assert client.post("/ask", json={"question": "What moved?"}, headers=visitor).status_code == 429
+    assert calls == ["quotes"]  # only the allowed question
+
+
+@pytest.mark.parametrize("shares", [10**400, 1e308])
+def test_huge_numbers_are_a_400_not_a_500(client, shares):
+    holdings = [{"ticker": "AAPL", "shares": shares, "avg_cost": 1}]
+    assert client.post("/dashboard", json={"holdings": holdings}).status_code == 400
+
+
 PLAN_REPLY = json.dumps({"title": "Movers", "summary": "", "sections": [{"kind": "movers"}]})
 
 

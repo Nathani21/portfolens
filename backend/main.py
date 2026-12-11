@@ -142,8 +142,9 @@ def ask(body: Question, request: Request):
         question = clean_question(body.question)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
-    # Before the rate limit, so a typo in the holdings doesn't use up a question.
-    summary, history = load_portfolio(body.holdings)
+    # Checked before the rate limit, so a typo in the holdings doesn't use up a
+    # question; prices are fetched after it, so refused requests cost nothing.
+    holdings = holdings_or_400(body.holdings)
     if planner is not None:
         visitor = client_key(
             request.headers.get("x-forwarded-for"),
@@ -152,21 +153,27 @@ def ask(body: Question, request: Request):
         refusal = limiter.check(visitor)
         if refusal:
             raise HTTPException(status_code=429, detail=refusal)
+    summary, history = portfolio_for(holdings)
     return answer_question(question, summary, PRICE_MODE, history, planner, AI_LAYOUT)
 
 
-def load_portfolio(holdings_data=None):
-    """A portfolio's summary and each holding's daily closes.
-
-    `holdings_data` is what the visitor's browser sent, or None for the demo
-    portfolio. Bad holdings raise HTTP 400 with a message for the visitor.
-    """
+def holdings_or_400(holdings_data):
+    """The visitor's checked holdings (demo when None), or HTTP 400 with a message."""
     try:
-        holdings = holdings_from_body(holdings_data)
+        return holdings_from_body(holdings_data)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
+
+
+def portfolio_for(holdings):
+    """The summary and each holding's daily closes for checked holdings."""
     found, _errors = prices.quotes([h.ticker for h in holdings])
     return portfolio_summary(holdings, found), closes_by_ticker(holdings)
+
+
+def load_portfolio(holdings_data=None):
+    """Check what the browser sent (None = demo portfolio), then load prices."""
+    return portfolio_for(holdings_or_400(holdings_data))
 
 
 def closes_by_ticker(holdings, days=30):
