@@ -170,13 +170,21 @@ def parse_plan(text, known_tickers):
     return {"title": title, "summary": summary, "sections": sections}
 
 
+def holding_line(position):
+    """One holding for an AI prompt. A missing percentage says "unknown", never 0.
+
+    Saying 0 would tell the AI a holding didn't move when we simply don't know.
+    """
+    weight = position["weight_pct"]
+    change = position["day_change_pct"]
+    share = f"{weight:.1f}% of the portfolio" if weight is not None else "share of the portfolio unknown"
+    today = f"today {change:+.2f}%" if change is not None else "today's change unknown"
+    return f"- {position['ticker']}: {share}, {today}"
+
+
 def build_prompt(question, positions):
     """The instructions for the AI: the holdings, the section kinds, and the question."""
-    holdings = "\n".join(
-        f"- {p['ticker']}: {(p['weight_pct'] or 0):.1f}% of the portfolio, "
-        f"today {(p['day_change_pct'] or 0):+.2f}%"
-        for p in positions
-    )
+    holdings = "\n".join(holding_line(p) for p in positions)
     return f"""You arrange a stock portfolio dashboard to answer the user's question.
 You choose sections; the app fills in every number itself.
 
