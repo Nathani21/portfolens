@@ -33,10 +33,15 @@ DEMO_HOLDINGS = (
 
 
 def percent(part, whole):
-    """Return part as a percentage of whole, or None when whole is zero."""
+    """Return part as a percentage of whole, or None when it can't be a real number.
+
+    None when whole is zero, or when the result isn't finite (e.g. a cost of
+    1e-310 makes part / whole infinite).
+    """
     if whole == 0:
         return None
-    return part / whole * 100
+    result = part / whole * 100
+    return result if math.isfinite(result) else None
 
 
 # Far beyond real portfolios, small enough that shares x price x holdings
