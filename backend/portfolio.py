@@ -33,10 +33,21 @@ DEMO_HOLDINGS = (
 
 
 def percent(part, whole):
-    """Return part as a percentage of whole, or None when whole is zero."""
+    """Return part as a percentage of whole, or None when it can't be a real number.
+
+    None when whole is zero, or when the result isn't finite (e.g. a cost of
+    1e-310 makes part / whole infinite).
+    """
     if whole == 0:
         return None
-    return part / whole * 100
+    result = part / whole * 100
+    return result if math.isfinite(result) else None
+
+
+# Far beyond real portfolios, small enough that shares x price x holdings
+# can never overflow to infinity.
+MAX_SHARES = 1_000_000_000
+MAX_AVG_COST = 10_000_000
 
 
 def parse_holdings(data):
@@ -64,7 +75,7 @@ def parse_holdings(data):
         try:
             shares = float(item.get("shares"))
             avg_cost = float(item.get("avg_cost"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # OverflowError: e.g. 10**400
             raise ValueError(f"{ticker}: shares and avg_cost must be numbers.") from None
         if not (math.isfinite(shares) and math.isfinite(avg_cost)):
             raise ValueError(f"{ticker}: shares and avg_cost must be numbers.")
@@ -72,6 +83,10 @@ def parse_holdings(data):
             raise ValueError(f"{ticker}: shares must be more than 0.")
         if avg_cost < 0:
             raise ValueError(f"{ticker}: avg_cost cannot be negative.")
+        if shares > MAX_SHARES:
+            raise ValueError(f"{ticker}: shares must be at most {MAX_SHARES:,}.")
+        if avg_cost > MAX_AVG_COST:
+            raise ValueError(f"{ticker}: avg_cost must be at most ${MAX_AVG_COST:,}.")
 
         seen.add(ticker)
         holdings.append(Holding(ticker, shares, avg_cost))

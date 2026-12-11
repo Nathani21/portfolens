@@ -9,6 +9,7 @@ from agent import (
     build_prompt,
     clean_question,
     clean_text,
+    holding_line,
     parse_plan,
     plan_answer,
 )
@@ -202,3 +203,26 @@ def test_fallback_plan_is_a_copy():
     plan, _ = plan_answer("q", POSITIONS, None)
     plan["sections"].clear()
     assert FALLBACK_PLAN["sections"]
+
+
+# --- unknown percentages (CodeRabbit on #28) ---
+
+def test_holding_line_with_known_numbers():
+    line = holding_line({"ticker": "AAPL", "weight_pct": 19.04, "day_change_pct": 1.137})
+    assert line == "- AAPL: 19.0% of the portfolio, today +1.14%"
+
+
+def test_unknown_percentages_are_not_zero():
+    """Regression: None was shown to the AI as +0.00% (a false "didn't move")."""
+    line = holding_line({"ticker": "AAPL", "weight_pct": None, "day_change_pct": None})
+    assert line == "- AAPL: share of the portfolio unknown, today's change unknown"
+    assert "0.0" not in line
+
+
+def test_both_prompts_use_unknown():
+    from layout_agent import build_layout_prompt
+
+    positions = [{"ticker": "AAPL", "weight_pct": 50.0, "day_change_pct": None}]
+    for prompt in (build_prompt("q", positions), build_layout_prompt("q", positions, {"/totals/value"})):
+        assert "- AAPL: 50.0% of the portfolio, today's change unknown" in prompt
+        assert "+0.00%" not in prompt

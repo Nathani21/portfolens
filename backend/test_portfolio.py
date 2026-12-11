@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from portfolio import (
@@ -140,3 +142,39 @@ def test_portfolio_summary_does_not_change_inputs():
 
 def test_demo_holdings_have_demo_prices():
     assert {h.ticker for h in DEMO_HOLDINGS} == set(DEMO_QUOTES)
+
+
+# --- huge numbers (CodeRabbit review of #28) ---
+
+def test_integer_too_big_for_a_float_is_a_value_error():
+    """Regression: float(10**400) raised OverflowError, which escaped as a 500."""
+    with pytest.raises(ValueError, match="must be numbers"):
+        parse_holdings([{"ticker": "AAPL", "shares": 10**400, "avg_cost": 1}])
+
+
+@pytest.mark.parametrize(
+    "item, message",
+    [
+        ({"ticker": "AAPL", "shares": 1e308, "avg_cost": 1}, "shares must be at most 1,000,000,000"),
+        ({"ticker": "AAPL", "shares": 1, "avg_cost": 1e308}, r"avg_cost must be at most \$10,000,000"),
+        ({"ticker": "AAPL", "shares": 1_000_000_001, "avg_cost": 1}, "at most"),
+    ],
+)
+def test_amounts_that_could_overflow_are_rejected(item, message):
+    """Regression: 1e308 shares x 1e308 cost passed and showed "$inf" and "nan%"."""
+    with pytest.raises(ValueError, match=message):
+        parse_holdings([item])
+
+
+def test_the_limits_themselves_are_allowed():
+    holdings = parse_holdings([{"ticker": "AAPL", "shares": 1_000_000_000, "avg_cost": 10_000_000}])
+    assert holdings[0].shares == 1_000_000_000
+
+
+def test_largest_portfolio_totals_stay_finite():
+    holdings = parse_holdings(
+        [{"ticker": f"T{i:02d}", "shares": 1_000_000_000, "avg_cost": 10_000_000} for i in range(50)]
+    )
+    quotes = {h.ticker: Quote(price=1_000_000, prev_close=1) for h in holdings}
+    summary = portfolio_summary(holdings, quotes)
+    assert all(math.isfinite(summary[k]) for k in ("total_value", "pnl", "day_change"))
