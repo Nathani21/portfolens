@@ -68,4 +68,4 @@ The live site uses `a2ui`.
 - Configure them with `ASK_PER_CLIENT_PER_MINUTE`, `ASK_PER_CLIENT_PER_DAY`, `ASK_GLOBAL_PER_MINUTE` and `ASK_GLOBAL_PER_DAY`.
 - Counters live in the backend's memory: they reset when it restarts (Render's free plan restarts it after idling), and each backend process counts separately. They guard the free AI quota against casual overuse; they are not a hard budget.
 
-**Privacy:** Portfolens sends the AI only your question and the demo portfolio. Free AI tiers may log prompts or use them to improve their models, so don't type anything personal into the ask box.
+**Privacy:** Portfolens stores nothing: your holdings stay in your browser and are sent with each request. When you ask a question, the AI provider receives the question plus each holding's ticker, share of the portfolio and today's change (never your share counts, purchase prices or dollar amounts). Free AI tiers may log prompts or use them to improve their models, so leave out anything you'd rather keep private.

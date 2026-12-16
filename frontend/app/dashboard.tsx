@@ -96,14 +96,12 @@ export default function Dashboard() {
       try {
         const body = await postJson("/api/dashboard", { holdings });
         if (cancelled) return;
-        // New holdings mean a new dashboard, and any answer was about the old ones.
-        latestRequest.current += 1;
+        // changeHoldings already cleared the old list's surfaces; this also
+        // covers the first load and React's double effect in development.
         const stale = [DASHBOARD_SURFACE_ID, ANSWER_SURFACE_ID]
           .filter((id) => processor.model.surfacesMap.has(id))
           .map((id) => ({ version: "1.0" as const, deleteSurface: { surfaceId: id } }));
         processor.processMessages([...stale, ...body.messages]);
-        setFallbackNote(null);
-        setAsking(false);
         setLoad({ kind: "ready" });
         setUpdatedAt(new Date());
         setRefreshFailed(false);
@@ -197,8 +195,20 @@ export default function Dashboard() {
     }
   }
 
-  /** Save the visitor's new holdings in this browser; the dashboard redraws. */
+  /**
+   * Save the visitor's new holdings in this browser; the dashboard redraws.
+   * Everything about the old list goes at once: any answer (shown or still on
+   * its way), its error or fallback note, and the old dashboard.
+   */
   function changeHoldings(next: Holding[] | null) {
+    latestRequest.current += 1;
+    const old = [DASHBOARD_SURFACE_ID, ANSWER_SURFACE_ID]
+      .filter((id) => processor.model.surfacesMap.has(id))
+      .map((id) => ({ version: "1.0" as const, deleteSurface: { surfaceId: id } }));
+    if (old.length > 0) processor.processMessages(old);
+    setFallbackNote(null);
+    setAskError(null);
+    setAsking(false);
     setLoad({ kind: "loading" });
     setHoldings(next);
   }

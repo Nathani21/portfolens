@@ -83,6 +83,11 @@ describe("parseCsv", () => {
     assert.deepEqual(errors, []);
     assert.deepEqual(holdings, [AAPL]);
   });
+  it("doesn't mistake a holding named like a column for a header", () => {
+    // Regression (CodeRabbit on #30): COST is Costco's ticker and also a header alias.
+    assert.deepEqual(parseCsv("COST,10,150"), { holdings: [{ ticker: "COST", shares: 10, avg_cost: 150 }], errors: [] });
+    assert.deepEqual(parseCsv("PRICE,1,2\nAAPL,10,150").holdings.map((h) => h.ticker), ["PRICE", "AAPL"]);
+  });
   it("reads a file without a header as ticker, shares, avg_cost", () => {
     assert.deepEqual(parseCsv("AAPL,10,150").holdings, [AAPL]);
   });

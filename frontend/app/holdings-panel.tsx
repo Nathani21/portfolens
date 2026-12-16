@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { checkHolding, MAX_HOLDINGS, parseCsv, toCsv, upsertHolding, type Holding } from "./holdings";
 
 type Props = {
@@ -30,6 +30,12 @@ export default function HoldingsPanel({ holdings, onChange }: Props) {
 
   const list = holdings ?? [];
   const full = list.length >= MAX_HOLDINGS;
+  // Reading a file takes a moment; the list may change meanwhile, so the
+  // import checks the latest holdings, not the ones from when it started.
+  const latestHoldings = useRef(holdings);
+  useEffect(() => {
+    latestHoldings.current = holdings;
+  }, [holdings]);
 
   function add(event: FormEvent) {
     event.preventDefault();
@@ -71,7 +77,8 @@ export default function HoldingsPanel({ holdings, onChange }: Props) {
     setCsvErrors(errors);
     if (errors.length > 0) return;
     // Importing replaces the list, which can't be undone.
-    if (holdings && !window.confirm(`Replace your ${holdings.length} holdings with the ${imported.length} in this CSV?`)) {
+    const current = latestHoldings.current;
+    if (current && !window.confirm(`Replace your ${current.length} holdings with the ${imported.length} in this CSV?`)) {
       return;
     }
     onChange(imported);
@@ -113,8 +120,11 @@ export default function HoldingsPanel({ holdings, onChange }: Props) {
 
       <div className="mt-4 space-y-5">
         <p className="text-sm text-neutral-400">
-          Saved only in this browser and sent with each request; Portfolens stores nothing. Demo prices
-          cover AAPL, MSFT, NVDA, GOOGL and AMZN; other tickers need your own price keys (coming soon).
+          Saved only in this browser and sent with each request; Portfolens stores nothing. When you ask
+          a question, the AI provider gets the question and each holding&apos;s ticker, share of the
+          portfolio and today&apos;s change (never your share counts, costs or dollar amounts); free AI
+          tiers may log what they receive. Demo prices cover AAPL, MSFT, NVDA, GOOGL and AMZN; other tickers
+          need your own price keys (coming soon).
         </p>
 
         {list.length > 0 && (

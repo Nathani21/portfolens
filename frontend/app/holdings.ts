@@ -118,7 +118,11 @@ export function parseCsv(text: string): { holdings: Holding[]; errors: string[] 
 
   let columns = { ticker: 0, shares: 1, avg_cost: 2 };
   const first = lines[0]?.fields.map((f) => f.toLowerCase());
-  if (first && first.some((f) => f in HEADER_NAMES)) {
+  // A header names a column and isn't itself a valid holding: "COST,10,150"
+  // (Costco) is data even though "cost" is also a column name.
+  const firstIsHolding =
+    lines[0] !== undefined && "holding" in checkHolding(lines[0].fields[0], lines[0].fields[1], lines[0].fields[2]);
+  if (first && !firstIsHolding && first.some((f) => f in HEADER_NAMES)) {
     const found: Partial<typeof columns> = {};
     first.forEach((name, i) => {
       const key = HEADER_NAMES[name];
