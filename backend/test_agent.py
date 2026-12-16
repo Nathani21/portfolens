@@ -211,6 +211,10 @@ def test_holding_line_with_known_numbers():
     line = holding_line({"ticker": "AAPL", "weight_pct": 19.04, "day_change_pct": 1.137})
     assert line == "- AAPL: 19.0% of the portfolio, today +1.14%"
 
+def test_zero_percentages_stay_zero():
+    """A real 0.0 is a number, not "unknown" (a truthiness check would mix them up)."""
+    line = holding_line({"ticker": "AAPL", "weight_pct": 0.0, "day_change_pct": 0.0})
+    assert line == "- AAPL: 0.0% of the portfolio, today +0.00%"
 
 def test_unknown_percentages_are_not_zero():
     """Regression: None was shown to the AI as +0.00% (a false "didn't move")."""
