@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { A2uiSurface, MarkdownContext } from "@a2ui/react";
 import { renderMarkdown } from "@a2ui/markdown-it";
 import { MessageProcessor } from "@a2ui/web_core";
 import AskBox from "./ask-box";
 import { portfolensCatalog } from "./catalog";
+import HoldingsPanel from "./holdings-panel";
+import { type Holding } from "./holdings";
+import { getHoldings, getServerHoldings, setHoldings, subscribeHoldings } from "./holdings-store";
 
 // Must match the surface ids in backend/ui_builders.py.
 const ANSWER_SURFACE_ID = "portfolio_answer";
@@ -13,6 +16,21 @@ const DASHBOARD_SURFACE_ID = "portfolio_dashboard";
 
 // Prices are cached for 60 seconds on the backend, so refreshing faster gains nothing.
 const REFRESH_MS = 60_000;
+
+/** POST JSON to our API. Errors carry the backend's message when it sent one. */
+async function postJson(path: string, payload: object) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = typeof body?.detail === "string" ? body.detail : null;
+    throw new Error(detail ?? `The API returned ${response.status}.`);
+  }
+  return body;
+}
 
 type LoadState =
   | { kind: "loading" }
@@ -39,6 +57,21 @@ export default function Dashboard() {
   const latestRequest = useRef(0);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
+  // The visitor's own holdings, saved in this browser (holdings-store.ts):
+  // undefined until read (the server can't see localStorage), then the list,
+  // or null for the demo portfolio.
+  const holdings = useSyncExternalStore<Holding[] | null | undefined>(
+    subscribeHoldings,
+    getHoldings,
+    getServerHoldings,
+  );
+  const holdingsLoaded = holdings !== undefined;
+  // The refresh timer and ask() read the latest holdings without restarting.
+  const holdingsRef = useRef<Holding[] | null>(null);
+
+  useEffect(() => {
+    holdingsRef.current = holdings ?? null;
+  }, [holdings]);
 
   // Keep the surface list in sync with the processor.
   useEffect(() => {
@@ -52,22 +85,26 @@ export default function Dashboard() {
     };
   }, [processor]);
 
-  // Load the messages once. In development React runs effects twice; the
-  // `cancelled` flag makes sure only one createSurface reaches the processor.
+  // Draw the dashboard, and again whenever the holdings change. In development
+  // React runs effects twice; the `cancelled` flag makes sure only one
+  // createSurface reaches the processor.
   useEffect(() => {
+    if (!holdingsLoaded) return;
     let cancelled = false;
 
     async function loadDashboard() {
       try {
-        const response = await fetch("/api/dashboard");
-        if (!response.ok) {
-          throw new Error(`The API returned ${response.status}.`);
-        }
-        const body = await response.json();
+        const body = await postJson("/api/dashboard", { holdings });
         if (cancelled) return;
-        processor.processMessages(body.messages);
+        // changeHoldings already cleared the old list's surfaces; this also
+        // covers the first load and React's double effect in development.
+        const stale = [DASHBOARD_SURFACE_ID, ANSWER_SURFACE_ID]
+          .filter((id) => processor.model.surfacesMap.has(id))
+          .map((id) => ({ version: "1.0" as const, deleteSurface: { surfaceId: id } }));
+        processor.processMessages([...stale, ...body.messages]);
         setLoad({ kind: "ready" });
         setUpdatedAt(new Date());
+        setRefreshFailed(false);
       } catch (error) {
         if (cancelled) return;
         const message =
@@ -80,7 +117,7 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [processor]);
+  }, [processor, holdings, holdingsLoaded]);
 
   // Refresh the dashboard's numbers every minute while the tab is visible.
   // Only the data model is replaced, so the layout doesn't jump.
@@ -97,9 +134,7 @@ export default function Dashboard() {
       const refreshId = ++latestRefresh;
       const isCurrent = () => !cancelled && refreshId === latestRefresh;
       try {
-        const response = await fetch("/api/dashboard/update");
-        if (!response.ok) throw new Error(`The API returned ${response.status}.`);
-        const body = await response.json();
+        const body = await postJson("/api/dashboard/update", { holdings: holdingsRef.current });
         if (!isCurrent()) return;
         processor.processMessages(body.messages);
         setUpdatedAt(new Date());
@@ -147,17 +182,8 @@ export default function Dashboard() {
     setAsking(true);
     setAskError(null);
     try {
-      const response = await fetch("/api/ask", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question }),
-      });
-      const body = await response.json().catch(() => null);
+      const body = await postJson("/api/ask", { question, holdings: holdingsRef.current });
       if (!isCurrent()) return;
-      if (!response.ok) {
-        const detail = typeof body?.detail === "string" ? body.detail : null;
-        throw new Error(detail ?? `The API returned ${response.status}.`);
-      }
       removeAnswer();
       processor.processMessages(body.messages);
       setFallbackNote(body.fallback ? body.reason : null);
@@ -167,6 +193,24 @@ export default function Dashboard() {
     } finally {
       if (isCurrent()) setAsking(false);
     }
+  }
+
+  /**
+   * Save the visitor's new holdings in this browser; the dashboard redraws.
+   * Everything about the old list goes at once: any answer (shown or still on
+   * its way), its error or fallback note, and the old dashboard.
+   */
+  function changeHoldings(next: Holding[] | null) {
+    latestRequest.current += 1;
+    const old = [DASHBOARD_SURFACE_ID, ANSWER_SURFACE_ID]
+      .filter((id) => processor.model.surfacesMap.has(id))
+      .map((id) => ({ version: "1.0" as const, deleteSurface: { surfaceId: id } }));
+    if (old.length > 0) processor.processMessages(old);
+    setFallbackNote(null);
+    setAskError(null);
+    setAsking(false);
+    setLoad({ kind: "loading" });
+    setHoldings(next);
   }
 
   // While an answer is showing, show only the answer.
@@ -187,6 +231,7 @@ export default function Dashboard() {
           </span>
         )}
       </header>
+      {holdings !== undefined && <HoldingsPanel holdings={holdings} onChange={changeHoldings} />}
       {load.kind === "ready" && <AskBox onAsk={ask} busy={asking} />}
       {askError && (
         <p role="alert" className="mb-4 text-sm text-red-400">
@@ -208,8 +253,7 @@ export default function Dashboard() {
       {load.kind === "loading" && <p className="text-neutral-400">Loading dashboard…</p>}
       {load.kind === "error" && (
         <p role="alert" className="text-red-400">
-          Couldn&apos;t load the dashboard: {load.message} Is the backend
-          running?
+          Couldn&apos;t load the dashboard: {load.message}
         </p>
       )}
       <MarkdownContext.Provider value={renderMarkdown}>
