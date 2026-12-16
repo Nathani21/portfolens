@@ -97,7 +97,14 @@ export default function HoldingsPanel({ holdings, onChange }: Props) {
       setCsvErrors(["That file is too big for a list of holdings (100 KB at most)."]);
       return;
     }
-    importCsv(await file.text());
+    const before = latestHoldings.current;
+    const text = await file.text();
+    // The list changed while the file was read (e.g. "Back to demo"): don't import over that.
+    if (latestHoldings.current !== before) {
+      setCsvErrors(["Your list changed while the file was loading. Import it again if you still want it."]);
+      return;
+    }
+    importCsv(text);
   }
 
   function downloadCsv() {
