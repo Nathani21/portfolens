@@ -9,6 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "test": "node --test app/holdings.test.ts",
     "lint": "eslint"
   },
   "dependencies": {
