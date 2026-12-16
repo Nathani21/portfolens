@@ -23,7 +23,7 @@ import json
 import logging
 import re
 
-from agent import MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH, clean_text
+from agent import MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH, clean_text, holding_line
 
 logger = logging.getLogger(__name__)
 
@@ -296,11 +296,7 @@ def parse_layout(text, allowed_paths):
 
 def build_layout_prompt(question, positions, allowed_paths):
     """The instructions for the AI: what it may draw, what it may bind to, and the question."""
-    holdings = "\n".join(
-        f"- {p['ticker']}: {(p['weight_pct'] or 0):.1f}% of the portfolio, "
-        f"today {(p['day_change_pct'] or 0):+.2f}%"
-        for p in positions
-    )
+    holdings = "\n".join(holding_line(p) for p in positions)
     totals = sorted(p for p in allowed_paths if p.startswith("/totals/"))
     stock_fields = sorted({p.rsplit("/", 1)[1] for p in allowed_paths if p.startswith("/stocks/")})
     return f"""You design one screen of a stock portfolio dashboard that answers the user's question.

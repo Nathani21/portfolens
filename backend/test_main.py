@@ -214,6 +214,99 @@ def test_dashboard_update_matches_the_drawn_dashboard(client):
     assert update == drawn
 
 
+# --- the visitor's own holdings (sent by the browser, never stored) ---
+
+MINE = [{"ticker": "AAPL", "shares": 2, "avg_cost": 100}, {"ticker": "TSLA", "shares": 1, "avg_cost": 200}]
+
+
+def model_of(response):
+    """The data model of a createSurface response."""
+    return response.json()["messages"][0]["createSurface"]["dataModel"]
+
+
+def test_post_dashboard_uses_the_visitors_holdings(client):
+    response = client.post("/dashboard", json={"holdings": MINE})
+    assert response.status_code == 200
+    model = model_of(response)
+    assert [p["ticker"] for p in model["positions"]] == ["AAPL"]
+    assert model["totals"]["value"] == "$463.00"  # 2 x demo price 231.50
+    assert model["missing_note"].startswith("No demo price for TSLA.")
+
+
+def test_post_dashboard_without_holdings_is_the_demo(client):
+    assert model_of(client.post("/dashboard", json={})) == model_of(client.get("/dashboard"))
+
+
+def test_post_dashboard_update_matches_post_dashboard(client):
+    drawn = model_of(client.post("/dashboard", json={"holdings": MINE}))
+    update = client.post("/dashboard/update", json={"holdings": MINE}).json()
+    assert update["messages"][0]["updateDataModel"]["value"] == drawn
+
+
+@pytest.mark.parametrize(
+    "holdings, message",
+    [
+        ([{"ticker": "<b>", "shares": 1, "avg_cost": 1}], "valid ticker"),
+        ([{"ticker": "AAPL", "shares": 0, "avg_cost": 1}], "more than 0"),
+        ([], "non-empty"),
+    ],
+)
+def test_bad_holdings_are_a_400_with_a_message(client, holdings, message):
+    for path in ("/dashboard", "/dashboard/update"):
+        response = client.post(path, json={"holdings": holdings})
+        assert response.status_code == 400
+        assert message in response.json()["detail"]
+
+
+def test_too_many_holdings_are_refused_before_parsing(client):
+    holdings = [{"ticker": "AAPL", "shares": 1, "avg_cost": 1}] * 51
+    assert client.post("/dashboard", json={"holdings": holdings}).status_code == 422
+
+
+def test_ask_uses_the_visitors_holdings(client):
+    body = client.post("/ask", json={"question": "How am I doing?", "holdings": MINE}).json()
+    model = body["messages"][0]["createSurface"]["dataModel"]
+    assert [p["ticker"] for p in model["positions"]] == ["AAPL"]
+
+
+def test_bad_holdings_dont_use_up_a_question(client, monkeypatch):
+    monkeypatch.setattr(main, "planner", FakePlanner(PLAN_REPLY))
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 1}))
+    visitor = {"X-Forwarded-For": "203.0.113.9"}
+    bad = {"question": "What moved?", "holdings": [{"ticker": "AAPL", "shares": -1, "avg_cost": 1}]}
+    assert client.post("/ask", json=bad, headers=visitor).status_code == 400
+    assert client.post("/ask", json={"question": "What moved?"}, headers=visitor).status_code == 200
+
+
+
+def test_refused_questions_fetch_no_prices(client, monkeypatch):
+    """Holdings are checked before the rate limit, but prices are only fetched after it."""
+    real = main.prices
+    calls = []
+
+    class CountingPrices:
+        def quotes(self, tickers):
+            calls.append("quotes")
+            return real.quotes(tickers)
+
+        def history(self, ticker, days):
+            return real.history(ticker, days)
+
+    monkeypatch.setattr(main, "prices", CountingPrices())
+    monkeypatch.setattr(main, "planner", FakePlanner(PLAN_REPLY))
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 1}))
+    visitor = {"X-Forwarded-For": "203.0.113.10"}
+    assert client.post("/ask", json={"question": "What moved?"}, headers=visitor).status_code == 200
+    assert client.post("/ask", json={"question": "What moved?"}, headers=visitor).status_code == 429
+    assert calls == ["quotes"]  # only the allowed question
+
+
+@pytest.mark.parametrize("shares", [10**400, 1e308])
+def test_huge_numbers_are_a_400_not_a_500(client, shares):
+    holdings = [{"ticker": "AAPL", "shares": shares, "avg_cost": 1}]
+    assert client.post("/dashboard", json={"holdings": holdings}).status_code == 400
+
+
 PLAN_REPLY = json.dumps({"title": "Movers", "summary": "", "sections": [{"kind": "movers"}]})
 
 

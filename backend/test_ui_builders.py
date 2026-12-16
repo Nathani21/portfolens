@@ -154,7 +154,10 @@ def test_data_model_totals_and_positions():
 def test_data_model_notes():
     assert dashboard_data_model(SUMMARY, "demo")["mode_note"].startswith("Demo prices")
     assert dashboard_data_model(SUMMARY, "live")["mode_note"] == "Live prices"
-    assert dashboard_data_model(SUMMARY, "demo")["missing_note"] == "No price for TSLA"
+    assert dashboard_data_model(SUMMARY, "demo")["missing_note"] == (
+        "No demo price for TSLA. Demo prices cover AAPL, MSFT, NVDA, GOOGL and AMZN."
+    )
+    assert dashboard_data_model(SUMMARY, "live")["missing_note"] == "No price for TSLA"
 
 
 def test_data_model_sparklines_from_history():

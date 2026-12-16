@@ -9,6 +9,8 @@ Spec: https://a2ui.org/specification/v1.0-a2ui/
 
 import re
 
+from portfolio import DEMO_HOLDINGS
+
 A2UI_VERSION = "1.0"
 BASIC_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
 # Our own catalog: the basic components we use plus Portfolens components.
@@ -165,8 +167,21 @@ def dashboard_data_model(summary, mode, history=None):
             }
             for p in summary["positions"]
         ],
-        "missing_note": f"No price for {', '.join(missing)}" if missing else "",
+        "missing_note": missing_note(missing, mode),
     }
+
+
+def missing_note(missing, mode):
+    """Say which holdings have no price. In demo mode, say which tickers do."""
+    if not missing:
+        return ""
+    if mode == "live":
+        return f"No price for {', '.join(missing)}"
+    demo = [h.ticker for h in DEMO_HOLDINGS]
+    return (
+        f"No demo price for {', '.join(missing)}. "
+        f"Demo prices cover {', '.join(demo[:-1])} and {demo[-1]}."
+    )
 
 
 # --- Components ---
