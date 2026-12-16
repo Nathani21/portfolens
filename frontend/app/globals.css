@@ -24,3 +24,14 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* Phones: a row of StatCards (the KPI cards, also in AI-built answers) stacks
+   one card per line. a2ui-basic-row is the flex container A2UI renders, in
+   the normal DOM (no shadow root). !important because the row component sets
+   its own direction and alignment. */
+@media (max-width: 639.98px) {
+  a2ui-basic-row:has(> a2ui-react-statcard) {
+    flex-direction: column !important;
+    align-items: stretch !important;
+  }
+}
