@@ -174,7 +174,7 @@ export default function Dashboard() {
   const visible = answer ? [answer] : surfaces;
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-10">
+    <main className="w-full px-4 py-10 sm:px-6 lg:px-10 2xl:px-16">
       <header className="mb-6 flex flex-wrap items-baseline justify-between gap-4">
         <h1 className="text-2xl font-bold tracking-tight text-neutral-100">Portfolens</h1>
         {updatedAt && (
