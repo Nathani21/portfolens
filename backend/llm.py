@@ -11,6 +11,8 @@ Google Gemini (google-genai SDK).
 import json
 import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +57,8 @@ class GeminiClient:
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MAX_ERROR_DETAIL = 200
+MAX_REPLY_BYTES = 1_000_000  # a layout is a few KB; anything this big is wrong
+_READ_CHUNK = 65_536
 
 
 class LLMError(Exception):
@@ -66,11 +70,12 @@ def post_json(url, headers, body, timeout_s):
 
     The key travels in a header, so it can't appear in the URL or in errors.
     """
+    deadline = time.monotonic() + timeout_s
     data = json.dumps(body).encode("utf-8")
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            return json.load(response)
+            return json.loads(read_until(response, deadline, timeout_s))
     except urllib.error.HTTPError as error:
         detail = error.read(MAX_ERROR_DETAIL).decode("utf-8", "replace")
         raise LLMError(f"HTTP {error.code}: {detail}") from None
@@ -80,28 +85,75 @@ def post_json(url, headers, body, timeout_s):
         raise LLMError("The AI service sent a reply that wasn't JSON.") from None
 
 
+def _socket_of(response):
+    """The socket under an http.client response, if we can reach it (else None)."""
+    return getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+
+
+def read_until(response, deadline, timeout_s):
+    """Read the whole body, but give up at `deadline` (a time.monotonic() value).
+
+    urllib's timeout is per read, so a reply trickling in (keep-alive spaces,
+    say) could hold this thread for minutes. Each read here waits at most for
+    the time that's left, so the thread is free again by the deadline.
+    """
+    chunks, size = [], 0
+    sock = _socket_of(response)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
+        if sock is not None:
+            sock.settimeout(remaining)
+        try:
+            chunk = response.read1(_READ_CHUNK)  # returns as soon as some bytes arrive
+        except TimeoutError:
+            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.") from None
+        if not chunk:
+            return b"".join(chunks)
+        size += len(chunk)
+        if size > MAX_REPLY_BYTES:
+            raise LLMError("The AI service's reply was too big.")
+        chunks.append(chunk)
+
+
 # An opening fence of 3+ backticks with an optional language tag, the content,
 # then a closing fence at least as long as the opening one.
 _CODE_FENCE = re.compile(r"^(`{3,})(?!`)[ \t]*[A-Za-z0-9_-]*[ \t]*\n?(.*?)\n?[ \t]*\1`*$", re.DOTALL)
 
 
-# urllib's timeout applies to each read, not the whole call, so a reply that
-# trickles in can take far longer. AI calls run on these threads so we can stop
-# waiting at a hard deadline; the frontend's proxy gives up after about 30s.
-_AI_CALLS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ai-call")
+# AI calls run on a few threads so the request can stop waiting at a hard
+# deadline (the frontend's proxy gives up after about 30s). A thread can't be
+# stopped from outside, so post_json/read_until also stop the work itself at
+# the deadline, freeing the thread. When every thread is busy, a new call
+# fails at once instead of queueing and wasting its whole deadline.
+MAX_AI_CALLS = 4
+_AI_CALLS = ThreadPoolExecutor(max_workers=MAX_AI_CALLS, thread_name_prefix="ai-call")
+_FREE_SLOTS = threading.BoundedSemaphore(MAX_AI_CALLS)
 
 
 def call_with_deadline(fn, seconds, *args):
     """fn(*args), or LLMError if it hasn't finished within `seconds` in total.
 
-    A call that runs over keeps going in the background until its own socket
-    timeout, but nobody waits for it.
+    Raises LLMError straight away when MAX_AI_CALLS calls are still running.
     """
-    future = _AI_CALLS.submit(fn, *args)
+    if not _FREE_SLOTS.acquire(blocking=False):
+        raise LLMError("The AI service is busy with other questions; try again in a moment.")
+
+    def run():
+        try:
+            return fn(*args)
+        finally:
+            _FREE_SLOTS.release()  # when the work really ends, not when we stop waiting
+
+    try:
+        future = _AI_CALLS.submit(run)
+    except BaseException:
+        _FREE_SLOTS.release()
+        raise
     try:
         return future.result(timeout=seconds)
     except FutureTimeout:
-        future.cancel()
         raise LLMError(f"The AI service didn't answer within {seconds:g} seconds.") from None
 
 

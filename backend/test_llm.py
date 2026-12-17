@@ -297,3 +297,78 @@ def test_call_with_deadline_passes_results_and_errors_through():
 
     with pytest.raises(LLMError, match="429"):
         call_with_deadline(broken, 1)
+
+
+# --- threads are freed and the pool can't be exhausted (CodeRabbit on #32) ---
+
+class TricklingResponse:
+    """A reply that sends a space every 20ms and never finishes (keep-alive style)."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read1(self, n):
+        import time
+
+        self.reads += 1
+        time.sleep(0.02)
+        return b" "
+
+
+def test_trickling_reply_stops_inside_the_call(monkeypatch):
+    """Regression: urllib's per-read timeout let a trickling reply hold a thread for minutes."""
+    import time
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda request, timeout: TricklingResponse())
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.2 seconds"):
+        post_json(OPENROUTER_URL, {}, {}, 0.2)
+    assert time.monotonic() - started < 0.5
+
+
+def test_oversized_reply_is_refused(monkeypatch):
+    monkeypatch.setattr(llm, "MAX_REPLY_BYTES", 10)
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(b'{"a": "0123456789"}'))
+    with pytest.raises(LLMError, match="too big"):
+        post_json(OPENROUTER_URL, {}, {}, 5)
+
+
+def test_busy_threads_fail_fast_then_recover():
+    """Slow calls can't starve later ones: when all threads are busy, a call fails at once,
+    and once the slow calls end their threads serve healthy calls again."""
+    import threading
+    import time
+
+    from llm import MAX_AI_CALLS, call_with_deadline
+
+    release = threading.Event()
+
+    def blocked():
+        release.wait(5)
+        return "late"
+
+    try:
+        for _ in range(MAX_AI_CALLS):
+            with pytest.raises(LLMError):
+                call_with_deadline(blocked, 0.05)
+        started = time.monotonic()
+        with pytest.raises(LLMError, match="busy"):
+            call_with_deadline(lambda: "ok", 5)
+        assert time.monotonic() - started < 0.1  # failed at once, didn't wait 5s
+    finally:
+        release.set()
+
+    give_up = time.monotonic() + 2
+    while True:
+        try:
+            assert call_with_deadline(lambda: "ok", 1) == "ok"
+            break
+        except LLMError:
+            assert time.monotonic() < give_up, "threads never came back"
+            time.sleep(0.01)
