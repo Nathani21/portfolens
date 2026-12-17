@@ -2,19 +2,15 @@
 
 import { useState } from "react";
 
-const SUGGESTIONS = [
-  "What moved most today?",
-  "How is Apple doing?",
-  "Show me my biggest holdings",
-];
-
 type AskBoxProps = {
   onAsk: (question: string) => void;
   busy: boolean;
+  /** Suggested questions shown as buttons (see suggestionsFor in holdings.ts). */
+  suggestions: string[];
 };
 
 /** A question box with suggested questions. The parent does the asking. */
-export default function AskBox({ onAsk, busy }: AskBoxProps) {
+export default function AskBox({ onAsk, busy, suggestions }: AskBoxProps) {
   const [question, setQuestion] = useState("");
 
   function submit(text: string) {
@@ -54,7 +50,7 @@ export default function AskBox({ onAsk, busy }: AskBoxProps) {
         </button>
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
-        {SUGGESTIONS.map((suggestion) => (
+        {suggestions.map((suggestion) => (
           <button
             key={suggestion}
             type="button"
