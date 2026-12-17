@@ -268,3 +268,32 @@ def test_post_json_sends_a_post_with_json(monkeypatch):
     monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
     assert post_json(OPENROUTER_URL, {}, {"a": 1}, 7) == {"ok": True}
     assert seen == {"method": "POST", "data": {"a": 1}, "timeout": 7}
+
+
+# --- hard deadline (the frontend proxy gave up first) ---
+
+def test_slow_reply_stops_at_the_deadline():
+    """Regression: urllib's timeout is per read, so a trickling reply ran past 30s and the proxy hung up."""
+    import time
+
+    def slow_post(url, headers, body, timeout_s):
+        time.sleep(1)
+        return chat_reply("{}")
+
+    client = OpenRouterClient("k", "m", timeout_ms=100, post=slow_post)
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.1 seconds"):
+        client.generate("p", {})
+    assert time.monotonic() - started < 0.5
+
+
+def test_call_with_deadline_passes_results_and_errors_through():
+    from llm import call_with_deadline
+
+    assert call_with_deadline(lambda a, b: a + b, 1, 2, 3) == 5
+
+    def broken():
+        raise LLMError("HTTP 429: Rate limit exceeded")
+
+    with pytest.raises(LLMError, match="429"):
+        call_with_deadline(broken, 1)

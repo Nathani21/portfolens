@@ -13,6 +13,8 @@ import os
 import re
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 
 DEFAULT_TIMEOUT_MS = 15_000
 MIN_TIMEOUT_MS = 1_000
@@ -83,6 +85,26 @@ def post_json(url, headers, body, timeout_s):
 _CODE_FENCE = re.compile(r"^(`{3,})(?!`)[ \t]*[A-Za-z0-9_-]*[ \t]*\n?(.*?)\n?[ \t]*\1`*$", re.DOTALL)
 
 
+# urllib's timeout applies to each read, not the whole call, so a reply that
+# trickles in can take far longer. AI calls run on these threads so we can stop
+# waiting at a hard deadline; the frontend's proxy gives up after about 30s.
+_AI_CALLS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ai-call")
+
+
+def call_with_deadline(fn, seconds, *args):
+    """fn(*args), or LLMError if it hasn't finished within `seconds` in total.
+
+    A call that runs over keeps going in the background until its own socket
+    timeout, but nobody waits for it.
+    """
+    future = _AI_CALLS.submit(fn, *args)
+    try:
+        return future.result(timeout=seconds)
+    except FutureTimeout:
+        future.cancel()
+        raise LLMError(f"The AI service didn't answer within {seconds:g} seconds.") from None
+
+
 def strip_code_fence(text):
     """Remove a ```json ... ``` wrapper (any fence of 3+ backticks) some models add around JSON."""
     text = text.strip()
@@ -117,7 +139,7 @@ class OpenRouterClient:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
-        reply = self._post(OPENROUTER_URL, headers, body, self._timeout_s)
+        reply = call_with_deadline(self._post, self._timeout_s, OPENROUTER_URL, headers, body, self._timeout_s)
         try:
             content = reply["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
