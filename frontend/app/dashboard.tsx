@@ -7,7 +7,7 @@ import { MessageProcessor } from "@a2ui/web_core";
 import AskBox from "./ask-box";
 import { portfolensCatalog } from "./catalog";
 import HoldingsPanel from "./holdings-panel";
-import { type Holding } from "./holdings";
+import { suggestionsFor, type Holding } from "./holdings";
 import { getHoldings, getServerHoldings, setHoldings, subscribeHoldings } from "./holdings-store";
 
 // Must match the surface ids in backend/ui_builders.py.
@@ -232,7 +232,7 @@ export default function Dashboard() {
         )}
       </header>
       {holdings !== undefined && <HoldingsPanel holdings={holdings} onChange={changeHoldings} />}
-      {load.kind === "ready" && <AskBox onAsk={ask} busy={asking} />}
+      {load.kind === "ready" && <AskBox onAsk={ask} busy={asking} suggestions={suggestionsFor(holdings ?? null)} />}
       {askError && (
         <p role="alert" className="mb-4 text-sm text-red-400">
           {askError}

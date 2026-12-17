@@ -195,3 +195,29 @@ export function saveHoldings(store: KeyValueStore | undefined, holdings: Holding
     // Private browsing or a full disk: the list still works until the tab closes.
   }
 }
+
+// The demo portfolio's largest holding (backend/portfolio.py DEMO_HOLDINGS:
+// NVDA, 25 shares at $90, has the biggest cost).
+const DEMO_LARGEST = "NVDA";
+
+/**
+ * The suggested questions under the ask box. Each one shows a different kind
+ * of answer, and the "How is ... doing?" one names the visitor's largest
+ * holding by cost (prices aren't known here; cost is close enough to pick a
+ * question). Questions about several holdings only appear when there are several.
+ */
+export function suggestionsFor(holdings: Holding[] | null): string[] {
+  let largest = DEMO_LARGEST;
+  if (holdings && holdings.length > 0) {
+    largest = holdings.reduce((best, h) =>
+      h.shares * h.avg_cost > best.shares * best.avg_cost ? h : best,
+    ).ticker;
+  }
+  const several = holdings === null || holdings.length > 1;
+  return [
+    "What moved most today?",
+    "Am I up or down overall?",
+    `How is ${largest} doing?`,
+    ...(several ? ["Show me my biggest holdings", "How concentrated is my portfolio?"] : []),
+  ];
+}

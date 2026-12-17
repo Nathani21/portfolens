@@ -11,6 +11,7 @@ import {
   parseNumber,
   saveHoldings,
   splitCsvLine,
+  suggestionsFor,
   toCsv,
   upsertHolding,
   type Holding,
@@ -167,5 +168,32 @@ describe("saving in the browser", () => {
     assert.equal(loadHoldings(blocked), null);
     assert.doesNotThrow(() => saveHoldings(blocked, [AAPL]));
     assert.equal(loadHoldings(undefined), null);
+  });
+});
+
+describe("suggestionsFor", () => {
+  it("uses the demo's largest holding when there's no list", () => {
+    assert.deepEqual(suggestionsFor(null), [
+      "What moved most today?",
+      "Am I up or down overall?",
+      "How is NVDA doing?",
+      "Show me my biggest holdings",
+      "How concentrated is my portfolio?",
+    ]);
+  });
+  it("names the visitor's largest holding by cost", () => {
+    const list = [AAPL, { ticker: "TSLA", shares: 3, avg_cost: 600 }, { ticker: "KO", shares: 100, avg_cost: 5 }];
+    assert.ok(suggestionsFor(list).includes("How is TSLA doing?")); // 1800 > 1500 > 500
+  });
+  it("keeps the first on a tie, and works when every cost is zero", () => {
+    assert.ok(suggestionsFor([AAPL, { ...AAPL, ticker: "MSFT" }]).includes("How is AAPL doing?"));
+    assert.ok(suggestionsFor([{ ...AAPL, avg_cost: 0 }, { ticker: "MSFT", shares: 1, avg_cost: 0 }]).includes("How is AAPL doing?"));
+  });
+  it("leaves out questions about several holdings when there's only one", () => {
+    assert.deepEqual(suggestionsFor([AAPL]), [
+      "What moved most today?",
+      "Am I up or down overall?",
+      "How is AAPL doing?",
+    ]);
   });
 });
