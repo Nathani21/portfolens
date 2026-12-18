@@ -1,6 +1,4 @@
-import io
 import json
-import urllib.error
 
 import pytest
 
@@ -233,43 +231,6 @@ def test_openrouter_rate_limit_falls_back_to_the_dashboard(caplog):
     assert "429" in caplog.text
 
 
-def test_post_json_http_error_is_safe(monkeypatch):
-    """HTTP errors become LLMError with the status and OpenRouter's message, never the key."""
-    def fake_urlopen(request, timeout):
-        body = io.BytesIO(b'{"error": {"message": "Rate limit exceeded"}}')
-        raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, body)
-
-    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
-    with pytest.raises(LLMError) as caught:
-        post_json(OPENROUTER_URL, {"Authorization": "Bearer or-secret"}, {}, 5)
-    assert "429" in str(caught.value)
-    assert "Rate limit exceeded" in str(caught.value)
-    assert "or-secret" not in str(caught.value)
-
-
-def test_post_json_network_error(monkeypatch):
-    def fake_urlopen(request, timeout):
-        raise urllib.error.URLError("no route")
-
-    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
-    with pytest.raises(LLMError):
-        post_json(OPENROUTER_URL, {}, {}, 5)
-
-
-def test_post_json_sends_a_post_with_json(monkeypatch):
-    seen = {}
-
-    def fake_urlopen(request, timeout):
-        seen["method"] = request.get_method()
-        seen["data"] = json.loads(request.data)
-        seen["timeout"] = timeout
-        return io.BytesIO(b'{"ok": true}')
-
-    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
-    assert post_json(OPENROUTER_URL, {}, {"a": 1}, 7) == {"ok": True}
-    assert seen == {"method": "POST", "data": {"a": 1}, "timeout": 7}
-
-
 # --- hard deadline (the frontend proxy gave up first) ---
 
 def test_slow_reply_stops_at_the_deadline():
@@ -300,44 +261,6 @@ def test_call_with_deadline_passes_results_and_errors_through():
 
 
 # --- threads are freed and the pool can't be exhausted (CodeRabbit on #32) ---
-
-class TricklingResponse:
-    """A reply that sends a space every 20ms and never finishes (keep-alive style)."""
-
-    def __init__(self):
-        self.reads = 0
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def read1(self, n):
-        import time
-
-        self.reads += 1
-        time.sleep(0.02)
-        return b" "
-
-
-def test_trickling_reply_stops_inside_the_call(monkeypatch):
-    """Regression: urllib's per-read timeout let a trickling reply hold a thread for minutes."""
-    import time
-
-    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda request, timeout: TricklingResponse())
-    started = time.monotonic()
-    with pytest.raises(LLMError, match="didn't answer within 0.2 seconds"):
-        post_json(OPENROUTER_URL, {}, {}, 0.2)
-    assert time.monotonic() - started < 0.5
-
-
-def test_oversized_reply_is_refused(monkeypatch):
-    monkeypatch.setattr(llm, "MAX_REPLY_BYTES", 10)
-    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(b'{"a": "0123456789"}'))
-    with pytest.raises(LLMError, match="too big"):
-        post_json(OPENROUTER_URL, {}, {}, 5)
-
 
 def test_busy_threads_fail_fast_then_recover():
     """Slow calls can't starve later ones: when all threads are busy, a call fails at once,
@@ -376,9 +299,12 @@ def test_busy_threads_fail_fast_then_recover():
 
 # --- real sockets (CodeRabbit on #32: BytesIO never touched the socket code) ---
 
+LAST_REQUEST = {}
+
+
 def read_request(conn):
-    """Read the whole HTTP request. Closing a socket with unread data sends a reset
-    instead of a clean close, which made these tests flaky."""
+    """Read the whole HTTP request (kept in LAST_REQUEST). Closing a socket with
+    unread data sends a reset instead of a clean close, which made these tests flaky."""
     data = b""
     while b"\r\n\r\n" not in data:
         data += conn.recv(65536)
@@ -390,6 +316,7 @@ def read_request(conn):
             length = int(value)
     while len(body) < length:
         body += conn.recv(65536)
+    LAST_REQUEST.update(line=head.split(b"\r\n")[0], head=head, body=body)
 
 
 @pytest.fixture
@@ -471,11 +398,87 @@ def test_real_trickling_reply_stops_at_the_deadline(local_server):
     assert time.monotonic() - started < 0.8
 
 
-def test_connection_reset_mid_reply_is_an_llm_error(monkeypatch):
-    class ResetResponse(TricklingResponse):
-        def read1(self, n):
-            raise ConnectionResetError(104, "Connection reset by peer")
+def test_post_json_sends_a_post_with_json(local_server):
+    seen = {}
 
-    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda request, timeout: ResetResponse())
+    def record(conn):
+        seen.update(LAST_REQUEST)
+        reply_with_length(conn)
+
+    url = local_server(record) + "v1/chat?x=1"
+    assert post_json(url, {"Authorization": "Bearer or-secret", "Content-Type": "application/json"}, {"a": 1}, 2) == json.loads(BODY)
+    assert seen["line"] == b"POST /v1/chat?x=1 HTTP/1.1"
+    assert b"authorization: bearer or-secret" in seen["head"].lower()
+    assert json.loads(seen["body"]) == {"a": 1}
+
+
+def test_http_error_keeps_status_and_message_but_not_the_key(local_server):
+    def rate_limited(conn):
+        body = b'{"error": {"message": "Rate limit exceeded"}}'
+        conn.sendall(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
+    with pytest.raises(LLMError) as caught:
+        post_json(local_server(rate_limited), {"Authorization": "Bearer or-secret"}, {}, 2)
+    assert "HTTP 429" in str(caught.value)
+    assert "Rate limit exceeded" in str(caught.value)
+    assert "or-secret" not in str(caught.value)
+
+
+def test_nothing_listening_is_could_not_reach():
+    import socket
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()  # now nothing listens on that port
     with pytest.raises(LLMError, match="Could not reach the AI service"):
-        post_json(OPENROUTER_URL, {}, {}, 5)
+        # 10s: Windows retries a refused connection for about 2s before giving up
+        post_json(f"http://127.0.0.1:{port}/", {}, {}, 10)
+
+
+def test_reply_cut_short_is_an_llm_error(local_server):
+    def cut_short(conn):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"choices\"")
+
+    with pytest.raises(LLMError):
+        post_json(local_server(cut_short), {}, {}, 2)
+
+
+def test_oversized_reply_is_refused(local_server, monkeypatch):
+    monkeypatch.setattr(llm, "MAX_REPLY_BYTES", 100)
+    big = b"[" + b"1," * 500 + b"1]"
+
+    def huge(conn):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(big) + big)
+
+    with pytest.raises(LLMError, match="too big"):
+        post_json(local_server(huge), {}, {}, 2)
+
+
+def trickle_forever(conn, start, unit):
+    import time
+
+    conn.sendall(start)
+    while True:
+        conn.sendall(unit)
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    "start, unit",
+    [
+        (b"HTTP/1.1 200 OK\r\n", b"X-Wait: 1\r\n"),  # headers never finish
+        (b"HTTP/1.1 500 Oops\r\n\r\n", b" "),  # an error body that never ends
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", b"0"),  # a chunk size that never ends
+    ],
+    ids=["headers", "error-body", "chunk-size"],
+)
+def test_every_wait_stops_at_the_deadline(local_server, start, unit):
+    """Regression (CodeRabbit on #32): headers, error bodies and chunk sizes used
+    per-read timeouts that restart with every byte, so they could run forever."""
+    import time
+
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.3 seconds"):
+        post_json(local_server(lambda conn: trickle_forever(conn, start, unit)), {}, {}, 0.3)
+    assert time.monotonic() - started < 0.8

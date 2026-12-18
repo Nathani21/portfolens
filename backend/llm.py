@@ -8,15 +8,16 @@ Providers: OpenRouter (plain HTTPS, OpenAI-style chat completions) and
 Google Gemini (google-genai SDK).
 """
 
+import http.client
 import json
 import os
 import re
+import socket
 import threading
 import time
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from urllib.parse import urlsplit
 
 DEFAULT_TIMEOUT_MS = 15_000
 MIN_TIMEOUT_MS = 1_000
@@ -68,52 +69,71 @@ class LLMError(Exception):
 def post_json(url, headers, body, timeout_s):
     """POST JSON and return the parsed reply. Raises LLMError with a safe message.
 
+    The whole call, from connecting to the last byte, ends by `timeout_s`: a
+    watchdog cuts the connection at the deadline, so no wait (headers, an error
+    body, chunk sizes, the body) can run past it, even if bytes keep trickling
+    in. Socket timeouts alone restart with every byte received.
+
     The key travels in a header, so it can't appear in the URL or in errors.
     """
+    parts = urlsplit(url)
+    connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = connection_class(parts.hostname, parts.port, timeout=timeout_s)
     deadline = time.monotonic() + timeout_s
-    data = json.dumps(body).encode("utf-8")
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    expired = threading.Event()
+
+    def cut_at_deadline():
+        """Watchdog: shutting the socket down makes any blocked read return at once."""
+        expired.set()
+        sock = connection.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # already closed
+
+    watchdog = threading.Timer(timeout_s, cut_at_deadline)
+    watchdog.daemon = True
+    watchdog.start()
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            return json.loads(read_until(response, deadline, timeout_s))
-    except urllib.error.HTTPError as error:
-        detail = error.read(MAX_ERROR_DETAIL).decode("utf-8", "replace")
-        raise LLMError(f"HTTP {error.code}: {detail}") from None
-    except OSError as error:  # URLError, timeouts, and a connection reset mid-reply
+        path = parts.path or "/"
+        if parts.query:
+            path += "?" + parts.query
+        connection.request("POST", path, body=json.dumps(body).encode("utf-8"), headers=headers)
+        response = connection.getresponse()
+        status = response.status
+        raw = read_until(response, deadline, timeout_s)
+    except (OSError, http.client.HTTPException) as error:
+        if expired.is_set():
+            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.") from None
         raise LLMError(f"Could not reach the AI service: {error}") from None
+    finally:
+        watchdog.cancel()
+        connection.close()
+    if expired.is_set():  # the cut can look like a normal end of the reply
+        raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
+    if status >= 400:
+        detail = raw[:MAX_ERROR_DETAIL].decode("utf-8", "replace")
+        raise LLMError(f"HTTP {status}: {detail}")
+    try:
+        return json.loads(raw)
     except json.JSONDecodeError:
         raise LLMError("The AI service sent a reply that wasn't JSON.") from None
 
 
-def _socket_of(response):
-    """The socket under an http.client response, if we can reach it (else None)."""
-    return getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
-
-
 def read_until(response, deadline, timeout_s):
-    """Read the whole body, but give up at `deadline` (a time.monotonic() value).
+    """Read the whole body in pieces, stopping at `deadline` or MAX_REPLY_BYTES.
 
-    urllib's timeout is per read, so a reply trickling in (keep-alive spaces,
-    say) could hold this thread for minutes. Each read here waits at most for
-    the time that's left, so the thread is free again by the deadline.
+    post_json's watchdog makes a blocked read return at the deadline; this
+    loop makes sure we then stop instead of starting another read.
     """
     chunks, size = [], 0
     while True:
-        # http.client closes the response (and its socket) as soon as a
-        # Content-Length body has been read, so check before touching it, and
-        # look the socket up again each time instead of keeping an old one.
-        if getattr(response, "isclosed", lambda: False)():
+        if response.isclosed():  # a Content-Length body has been read in full
             return b"".join(chunks)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if time.monotonic() >= deadline:
             raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
-        sock = _socket_of(response)
-        if sock is not None and sock.fileno() != -1:
-            sock.settimeout(remaining)
-        try:
-            chunk = response.read1(_READ_CHUNK)  # returns as soon as some bytes arrive
-        except TimeoutError:
-            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.") from None
+        chunk = response.read1(_READ_CHUNK)  # returns as soon as some bytes arrive
         if not chunk:
             return b"".join(chunks)
         size += len(chunk)
@@ -129,7 +149,7 @@ _CODE_FENCE = re.compile(r"^(`{3,})(?!`)[ \t]*[A-Za-z0-9_-]*[ \t]*\n?(.*?)\n?[ \
 
 # AI calls run on a few threads so the request can stop waiting at a hard
 # deadline (the frontend's proxy gives up after about 30s). A thread can't be
-# stopped from outside, so post_json/read_until also stop the work itself at
+# stopped from outside, so post_json's watchdog also ends the work itself at
 # the deadline, freeing the thread. When every thread is busy, a new call
 # fails at once instead of queueing and wasting its whole deadline.
 MAX_AI_CALLS = 4
@@ -146,6 +166,11 @@ def call_with_deadline(fn, seconds, *args):
         raise LLMError("The AI service is busy with other questions; try again in a moment.")
 
     def run():
+        """Do the call on a worker thread, then give its slot back.
+
+        The slot is released when the work really ends, not when the caller
+        stops waiting, so MAX_AI_CALLS bounds the calls actually running.
+        """
         try:
             return fn(*args)
         finally:
