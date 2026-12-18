@@ -372,3 +372,110 @@ def test_busy_threads_fail_fast_then_recover():
         except LLMError:
             assert time.monotonic() < give_up, "threads never came back"
             time.sleep(0.01)
+
+
+# --- real sockets (CodeRabbit on #32: BytesIO never touched the socket code) ---
+
+def read_request(conn):
+    """Read the whole HTTP request. Closing a socket with unread data sends a reset
+    instead of a clean close, which made these tests flaky."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        data += conn.recv(65536)
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n"):
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value)
+    while len(body) < length:
+        body += conn.recv(65536)
+
+
+@pytest.fixture
+def local_server():
+    """Start a throwaway HTTP server on localhost; `handler(conn)` writes the raw reply."""
+    import socket
+    import threading
+
+    servers = []
+
+    def start(handler):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(5)
+        servers.append(srv)
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return  # server closed at the end of the test
+
+                def handle(c=conn):
+                    with c:
+                        read_request(c)
+                        try:
+                            handler(c)
+                        except OSError:
+                            pass  # the client hung up, as the deadline tests expect
+
+                threading.Thread(target=handle, daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+        return f"http://127.0.0.1:{srv.getsockname()[1]}/"
+
+    yield start
+    for srv in servers:
+        srv.close()
+
+
+BODY = b'{"choices": [{"message": {"content": "{}"}}]}'
+
+
+def reply_with_length(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(BODY) + BODY)
+
+
+def reply_chunked(conn):
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+    half = len(BODY) // 2
+    chunks = b"".join(b"%x\r\n%s\r\n" % (len(part), part) for part in (BODY[:half], BODY[half:]))
+    conn.sendall(head + chunks + b"0\r\n\r\n")
+
+
+def reply_until_close(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n" + BODY)
+
+
+@pytest.mark.parametrize("handler", [reply_with_length, reply_chunked, reply_until_close])
+def test_real_replies_are_read_however_they_end(local_server, handler):
+    """Regression: a Content-Length reply closed the socket after the last read, and the
+    next settimeout() on it raised "Bad file descriptor", so good answers fell back."""
+    assert post_json(local_server(handler), {}, {}, 2) == json.loads(BODY)
+
+
+def test_real_trickling_reply_stops_at_the_deadline(local_server):
+    import time
+
+    def trickle(conn):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        while True:
+            conn.sendall(b" ")
+            time.sleep(0.05)
+
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.3 seconds"):
+        post_json(local_server(trickle), {}, {}, 0.3)
+    assert time.monotonic() - started < 0.8
+
+
+def test_connection_reset_mid_reply_is_an_llm_error(monkeypatch):
+    class ResetResponse(TricklingResponse):
+        def read1(self, n):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda request, timeout: ResetResponse())
+    with pytest.raises(LLMError, match="Could not reach the AI service"):
+        post_json(OPENROUTER_URL, {}, {}, 5)

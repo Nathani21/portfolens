@@ -79,7 +79,7 @@ def post_json(url, headers, body, timeout_s):
     except urllib.error.HTTPError as error:
         detail = error.read(MAX_ERROR_DETAIL).decode("utf-8", "replace")
         raise LLMError(f"HTTP {error.code}: {detail}") from None
-    except (urllib.error.URLError, TimeoutError) as error:
+    except OSError as error:  # URLError, timeouts, and a connection reset mid-reply
         raise LLMError(f"Could not reach the AI service: {error}") from None
     except json.JSONDecodeError:
         raise LLMError("The AI service sent a reply that wasn't JSON.") from None
@@ -98,12 +98,17 @@ def read_until(response, deadline, timeout_s):
     the time that's left, so the thread is free again by the deadline.
     """
     chunks, size = [], 0
-    sock = _socket_of(response)
     while True:
+        # http.client closes the response (and its socket) as soon as a
+        # Content-Length body has been read, so check before touching it, and
+        # look the socket up again each time instead of keeping an old one.
+        if getattr(response, "isclosed", lambda: False)():
+            return b"".join(chunks)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
-        if sock is not None:
+        sock = _socket_of(response)
+        if sock is not None and sock.fileno() != -1:
             sock.settimeout(remaining)
         try:
             chunk = response.read1(_READ_CHUNK)  # returns as soon as some bytes arrive
