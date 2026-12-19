@@ -482,3 +482,57 @@ def test_every_wait_stops_at_the_deadline(local_server, start, unit):
     with pytest.raises(LLMError, match="didn't answer within 0.3 seconds"):
         post_json(local_server(lambda conn: trickle_forever(conn, start, unit)), {}, {}, 0.3)
     assert time.monotonic() - started < 0.8
+
+
+
+def test_valid_json_cut_short_is_not_accepted(local_server):
+    """Regression (CodeRabbit on #32): read1() returns b"" at an early EOF without
+    IncompleteRead, so a truncated reply that happened to be valid JSON was accepted."""
+    def truncated(conn):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{}")
+
+    with pytest.raises(LLMError, match="cut short"):
+        post_json(local_server(truncated), {}, {}, 2)
+
+
+def test_deadline_passing_while_connecting_still_stops_the_call(local_server, monkeypatch):
+    """Regression (CodeRabbit on #32): the watchdog fired while there was no socket yet,
+    found nothing to cut, and the call then ran on with no deadline."""
+    import http.client
+    import time
+
+    real_connect = http.client.HTTPConnection.connect
+
+    def slow_connect(self):
+        time.sleep(0.3)  # longer than the 0.1s deadline
+        real_connect(self)
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", slow_connect)
+    # Headers that trickle forever: with no cut, this call would never end.
+    url = local_server(lambda conn: trickle_forever(conn, b"HTTP/1.1 200 OK\r\n", b"X-Wait: 1\r\n"))
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.1 seconds"):
+        post_json(url, {}, {}, 0.1)
+    assert time.monotonic() - started < 0.8
+
+
+def test_response_is_closed_when_reading_fails(local_server, monkeypatch):
+    """Guard: a "Connection: close" response owns its socket, so post_json closes it."""
+    import http.client
+
+    closed = []
+    real_close = http.client.HTTPResponse.close
+
+    def spy_close(self):
+        closed.append(True)
+        real_close(self)
+
+    monkeypatch.setattr(http.client.HTTPResponse, "close", spy_close)
+    monkeypatch.setattr(llm, "MAX_REPLY_BYTES", 10)
+
+    def big_until_close(conn):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + b"x" * 1000)
+
+    with pytest.raises(LLMError, match="too big"):
+        post_json(local_server(big_until_close), {}, {}, 2)
+    assert closed

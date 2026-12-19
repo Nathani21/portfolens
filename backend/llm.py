@@ -95,7 +95,13 @@ def post_json(url, headers, body, timeout_s):
     watchdog = threading.Timer(timeout_s, cut_at_deadline)
     watchdog.daemon = True
     watchdog.start()
+    response = None
     try:
+        connection.connect()
+        # If the deadline passed while connecting, the watchdog found no socket
+        # to cut and won't fire again, so stop here instead of carrying on.
+        if expired.is_set():
+            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query
@@ -109,6 +115,8 @@ def post_json(url, headers, body, timeout_s):
         raise LLMError(f"Could not reach the AI service: {error}") from None
     finally:
         watchdog.cancel()
+        if response is not None:
+            response.close()  # a "Connection: close" response owns the socket, not the connection
         connection.close()
     if expired.is_set():  # the cut can look like a normal end of the reply
         raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
@@ -135,6 +143,8 @@ def read_until(response, deadline, timeout_s):
             raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
         chunk = response.read1(_READ_CHUNK)  # returns as soon as some bytes arrive
         if not chunk:
+            if response.length:  # the server promised more bytes than it sent
+                raise LLMError("The AI service's reply was cut short.")
             return b"".join(chunks)
         size += len(chunk)
         if size > MAX_REPLY_BYTES:
