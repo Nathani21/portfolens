@@ -307,7 +307,10 @@ def read_request(conn):
     unread data sends a reset instead of a clean close, which made these tests flaky."""
     data = b""
     while b"\r\n\r\n" not in data:
-        data += conn.recv(65536)
+        more = conn.recv(65536)
+        if not more:
+            return  # the client hung up before finishing its request
+        data += more
     head, _, body = data.partition(b"\r\n\r\n")
     length = 0
     for line in head.split(b"\r\n"):
@@ -315,7 +318,10 @@ def read_request(conn):
         if name.strip().lower() == b"content-length":
             length = int(value)
     while len(body) < length:
-        body += conn.recv(65536)
+        more = conn.recv(65536)
+        if not more:
+            return
+        body += more
     LAST_REQUEST.update(line=head.split(b"\r\n")[0], head=head, body=body)
 
 
@@ -470,8 +476,11 @@ def trickle_forever(conn, start, unit):
         (b"HTTP/1.1 200 OK\r\n", b"X-Wait: 1\r\n"),  # headers never finish
         (b"HTTP/1.1 500 Oops\r\n\r\n", b" "),  # an error body that never ends
         (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", b"0"),  # a chunk size that never ends
+        # Regression (CodeRabbit on #32): with "Connection: close" the response takes the
+        # socket and connection.sock becomes None, so the watchdog had nothing to cut.
+        (b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n", b"0"),
     ],
-    ids=["headers", "error-body", "chunk-size"],
+    ids=["headers", "error-body", "chunk-size", "connection-close-chunk-size"],
 )
 def test_every_wait_stops_at_the_deadline(local_server, start, unit):
     """Regression (CodeRabbit on #32): headers, error bodies and chunk sizes used

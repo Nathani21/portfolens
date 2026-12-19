@@ -81,12 +81,14 @@ def post_json(url, headers, body, timeout_s):
     connection = connection_class(parts.hostname, parts.port, timeout=timeout_s)
     deadline = time.monotonic() + timeout_s
     expired = threading.Event()
+    # The socket, kept from right after connecting: with "Connection: close"
+    # the response takes it over and connection.sock becomes None.
+    opened = []
 
     def cut_at_deadline():
         """Watchdog: shutting the socket down makes any blocked read return at once."""
         expired.set()
-        sock = connection.sock
-        if sock is not None:
+        for sock in opened:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -98,6 +100,7 @@ def post_json(url, headers, body, timeout_s):
     response = None
     try:
         connection.connect()
+        opened.append(connection.sock)
         # If the deadline passed while connecting, the watchdog found no socket
         # to cut and won't fire again, so stop here instead of carrying on.
         if expired.is_set():
