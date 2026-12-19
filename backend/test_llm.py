@@ -1,6 +1,4 @@
-import io
 import json
-import urllib.error
 
 import pytest
 
@@ -233,38 +231,337 @@ def test_openrouter_rate_limit_falls_back_to_the_dashboard(caplog):
     assert "429" in caplog.text
 
 
-def test_post_json_http_error_is_safe(monkeypatch):
-    """HTTP errors become LLMError with the status and OpenRouter's message, never the key."""
-    def fake_urlopen(request, timeout):
-        body = io.BytesIO(b'{"error": {"message": "Rate limit exceeded"}}')
-        raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, body)
+# --- hard deadline (the frontend proxy gave up first) ---
 
-    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+def test_slow_reply_stops_at_the_deadline():
+    """Regression: urllib's timeout is per read, so a trickling reply ran past 30s and the proxy hung up."""
+    import time
+
+    def slow_post(url, headers, body, timeout_s):
+        """Wait past the deadline, like an AI service that never answers."""
+        time.sleep(1)
+        return chat_reply("{}")
+
+    client = OpenRouterClient("k", "m", timeout_ms=100, post=slow_post)
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.1 seconds"):
+        client.generate("p", {})
+    assert time.monotonic() - started < 0.5
+
+
+def test_call_with_deadline_passes_results_and_errors_through():
+    from llm import call_with_deadline
+
+    assert call_with_deadline(lambda a, b: a + b, 1, 2, 3) == 5
+
+    def broken():
+        """Fail, to check errors pass straight through."""
+        raise LLMError("HTTP 429: Rate limit exceeded")
+
+    with pytest.raises(LLMError, match="429"):
+        call_with_deadline(broken, 1)
+
+
+# --- threads are freed and the pool can't be exhausted (CodeRabbit on #32) ---
+
+def test_busy_threads_fail_fast_then_recover():
+    """Slow calls can't starve later ones: when all threads are busy, a call fails at once,
+    and once the slow calls end their threads serve healthy calls again."""
+    import threading
+    import time
+
+    from llm import MAX_AI_CALLS, call_with_deadline
+
+    release = threading.Event()
+
+    def blocked():
+        """Hold a worker slot until the test releases it."""
+        release.wait(5)
+        return "late"
+
+    try:
+        for _ in range(MAX_AI_CALLS):
+            with pytest.raises(LLMError):
+                call_with_deadline(blocked, 0.05)
+        started = time.monotonic()
+        with pytest.raises(LLMError, match="busy"):
+            call_with_deadline(lambda: "ok", 5)
+        assert time.monotonic() - started < 0.1  # failed at once, didn't wait 5s
+    finally:
+        release.set()
+
+    give_up = time.monotonic() + 2
+    while True:
+        try:
+            assert call_with_deadline(lambda: "ok", 1) == "ok"
+            break
+        except LLMError:
+            assert time.monotonic() < give_up, "threads never came back"
+            time.sleep(0.01)
+
+
+# --- real sockets (CodeRabbit on #32: BytesIO never touched the socket code) ---
+
+LAST_REQUEST = {}
+
+
+def read_request(conn):
+    """Read the whole HTTP request and keep it in LAST_REQUEST."""
+    # Closing a socket with unread data sends a reset instead of a clean close,
+    # which made these tests flaky, so every handler reads the request first.
+    data = b""
+    while b"\r\n\r\n" not in data:
+        more = conn.recv(65536)
+        if not more:
+            return  # the client hung up before finishing its request
+        data += more
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n"):
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value)
+    while len(body) < length:
+        more = conn.recv(65536)
+        if not more:
+            return
+        body += more
+    LAST_REQUEST.update(line=head.split(b"\r\n")[0], head=head, body=body)
+
+
+@pytest.fixture
+def local_server():
+    """Start a throwaway HTTP server on localhost; `handler(conn)` writes the raw reply."""
+    import socket
+    import threading
+
+    servers = []
+
+    def start(handler):
+        """Listen on a free port and serve each connection with `handler`."""
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(5)
+        servers.append(srv)
+
+        def serve():
+            """Accept connections until the server socket is closed."""
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return  # server closed at the end of the test
+
+                def handle(c=conn):
+                    """Read the request, write the reply, then close the connection."""
+                    with c:
+                        read_request(c)
+                        try:
+                            handler(c)
+                        except OSError:
+                            pass  # the client hung up, as the deadline tests expect
+
+                threading.Thread(target=handle, daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+        return f"http://127.0.0.1:{srv.getsockname()[1]}/"
+
+    yield start
+    for srv in servers:
+        srv.close()
+
+
+BODY = b'{"choices": [{"message": {"content": "{}"}}]}'
+
+
+def reply_with_length(conn):
+    """Reply with a Content-Length body."""
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(BODY) + BODY)
+
+
+def reply_chunked(conn):
+    """Reply with a chunked body in two parts."""
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+    half = len(BODY) // 2
+    chunks = b"".join(b"%x\r\n%s\r\n" % (len(part), part) for part in (BODY[:half], BODY[half:]))
+    conn.sendall(head + chunks + b"0\r\n\r\n")
+
+
+def reply_until_close(conn):
+    """Reply with a body that ends when the connection closes."""
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n" + BODY)
+
+
+@pytest.mark.parametrize("handler", [reply_with_length, reply_chunked, reply_until_close])
+def test_real_replies_are_read_however_they_end(local_server, handler):
+    """Regression: a Content-Length reply closed the socket after the last read, and the
+    next settimeout() on it raised "Bad file descriptor", so good answers fell back."""
+    assert post_json(local_server(handler), {}, {}, 2) == json.loads(BODY)
+
+
+def test_real_trickling_reply_stops_at_the_deadline(local_server):
+    import time
+
+    def trickle(conn):
+        """Send headers, then a space every 50 ms forever."""
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        while True:
+            conn.sendall(b" ")
+            time.sleep(0.05)
+
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.3 seconds"):
+        post_json(local_server(trickle), {}, {}, 0.3)
+    assert time.monotonic() - started < 0.8
+
+
+def test_post_json_sends_a_post_with_json(local_server):
+    seen = {}
+
+    def record(conn):
+        """Remember the request, then reply with a small JSON body."""
+        seen.update(LAST_REQUEST)
+        reply_with_length(conn)
+
+    url = local_server(record) + "v1/chat?x=1"
+    assert post_json(url, {"Authorization": "Bearer or-secret", "Content-Type": "application/json"}, {"a": 1}, 2) == json.loads(BODY)
+    assert seen["line"] == b"POST /v1/chat?x=1 HTTP/1.1"
+    assert b"authorization: bearer or-secret" in seen["head"].lower()
+    assert json.loads(seen["body"]) == {"a": 1}
+
+
+def test_http_error_keeps_status_and_message_but_not_the_key(local_server):
+    def rate_limited(conn):
+        """Reply 429 with an error message."""
+        body = b'{"error": {"message": "Rate limit exceeded"}}'
+        conn.sendall(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
     with pytest.raises(LLMError) as caught:
-        post_json(OPENROUTER_URL, {"Authorization": "Bearer or-secret"}, {}, 5)
-    assert "429" in str(caught.value)
+        post_json(local_server(rate_limited), {"Authorization": "Bearer or-secret"}, {}, 2)
+    assert "HTTP 429" in str(caught.value)
     assert "Rate limit exceeded" in str(caught.value)
     assert "or-secret" not in str(caught.value)
 
 
-def test_post_json_network_error(monkeypatch):
-    def fake_urlopen(request, timeout):
-        raise urllib.error.URLError("no route")
+def test_nothing_listening_is_could_not_reach():
+    import socket
 
-    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()  # now nothing listens on that port
+    with pytest.raises(LLMError, match="Could not reach the AI service"):
+        # 10s: Windows retries a refused connection for about 2s before giving up
+        post_json(f"http://127.0.0.1:{port}/", {}, {}, 10)
+
+
+def test_reply_cut_short_is_an_llm_error(local_server):
+    def cut_short(conn):
+        """Promise 100 bytes, send fewer, then hang up."""
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"choices\"")
+
     with pytest.raises(LLMError):
-        post_json(OPENROUTER_URL, {}, {}, 5)
+        post_json(local_server(cut_short), {}, {}, 2)
 
 
-def test_post_json_sends_a_post_with_json(monkeypatch):
-    seen = {}
+def test_oversized_reply_is_refused(local_server, monkeypatch):
+    monkeypatch.setattr(llm, "MAX_REPLY_BYTES", 100)
+    big = b"[" + b"1," * 500 + b"1]"
 
-    def fake_urlopen(request, timeout):
-        seen["method"] = request.get_method()
-        seen["data"] = json.loads(request.data)
-        seen["timeout"] = timeout
-        return io.BytesIO(b'{"ok": true}')
+    def huge(conn):
+        """Reply with a body bigger than the patched size cap."""
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(big) + big)
 
-    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
-    assert post_json(OPENROUTER_URL, {}, {"a": 1}, 7) == {"ok": True}
-    assert seen == {"method": "POST", "data": {"a": 1}, "timeout": 7}
+    with pytest.raises(LLMError, match="too big"):
+        post_json(local_server(huge), {}, {}, 2)
+
+
+def trickle_forever(conn, start, unit):
+    """Send `start`, then repeat `unit` every 50 ms until the client hangs up."""
+    import time
+
+    conn.sendall(start)
+    while True:
+        conn.sendall(unit)
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    "start, unit",
+    [
+        (b"HTTP/1.1 200 OK\r\n", b"X-Wait: 1\r\n"),  # headers never finish
+        (b"HTTP/1.1 500 Oops\r\n\r\n", b" "),  # an error body that never ends
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", b"0"),  # a chunk size that never ends
+        # Regression (CodeRabbit on #32): with "Connection: close" the response takes the
+        # socket and connection.sock becomes None, so the watchdog had nothing to cut.
+        (b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n", b"0"),
+    ],
+    ids=["headers", "error-body", "chunk-size", "connection-close-chunk-size"],
+)
+def test_every_wait_stops_at_the_deadline(local_server, start, unit):
+    """Regression (CodeRabbit on #32): headers, error bodies and chunk sizes used
+    per-read timeouts that restart with every byte, so they could run forever."""
+    import time
+
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.3 seconds"):
+        post_json(local_server(lambda conn: trickle_forever(conn, start, unit)), {}, {}, 0.3)
+    assert time.monotonic() - started < 0.8
+
+
+
+def test_valid_json_cut_short_is_not_accepted(local_server):
+    """Regression (CodeRabbit on #32): read1() returns b"" at an early EOF without
+    IncompleteRead, so a truncated reply that happened to be valid JSON was accepted."""
+    def truncated(conn):
+        """Send valid JSON that is shorter than its Content-Length."""
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{}")
+
+    with pytest.raises(LLMError, match="cut short"):
+        post_json(local_server(truncated), {}, {}, 2)
+
+
+def test_deadline_passing_while_connecting_still_stops_the_call(local_server, monkeypatch):
+    """Regression (CodeRabbit on #32): the watchdog fired while there was no socket yet,
+    found nothing to cut, and the call then ran on with no deadline."""
+    import http.client
+    import time
+
+    real_connect = http.client.HTTPConnection.connect
+
+    def slow_connect(self):
+        """Connect only after the deadline has passed."""
+        time.sleep(0.3)  # longer than the 0.1s deadline
+        real_connect(self)
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", slow_connect)
+    # Headers that trickle forever: with no cut, this call would never end.
+    url = local_server(lambda conn: trickle_forever(conn, b"HTTP/1.1 200 OK\r\n", b"X-Wait: 1\r\n"))
+    started = time.monotonic()
+    with pytest.raises(LLMError, match="didn't answer within 0.1 seconds"):
+        post_json(url, {}, {}, 0.1)
+    assert time.monotonic() - started < 0.8
+
+
+def test_response_is_closed_when_reading_fails(local_server, monkeypatch):
+    """Guard: a "Connection: close" response owns its socket, so post_json closes it."""
+    import http.client
+
+    closed = []
+    real_close = http.client.HTTPResponse.close
+
+    def spy_close(self):
+        """Record that the response was closed, then close it."""
+        closed.append(True)
+        real_close(self)
+
+    monkeypatch.setattr(http.client.HTTPResponse, "close", spy_close)
+    monkeypatch.setattr(llm, "MAX_REPLY_BYTES", 10)
+
+    def big_until_close(conn):
+        """Send a body past the patched size cap, ended by closing."""
+        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + b"x" * 1000)
+
+    with pytest.raises(LLMError, match="too big"):
+        post_json(local_server(big_until_close), {}, {}, 2)
+    assert closed

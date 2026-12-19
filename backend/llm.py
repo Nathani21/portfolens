@@ -8,11 +8,16 @@ Providers: OpenRouter (plain HTTPS, OpenAI-style chat completions) and
 Google Gemini (google-genai SDK).
 """
 
+import http.client
 import json
 import os
 import re
-import urllib.error
-import urllib.request
+import socket
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from urllib.parse import urlsplit
 
 DEFAULT_TIMEOUT_MS = 15_000
 MIN_TIMEOUT_MS = 1_000
@@ -53,6 +58,8 @@ class GeminiClient:
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MAX_ERROR_DETAIL = 200
+MAX_REPLY_BYTES = 1_000_000  # a layout is a few KB; anything this big is wrong
+_READ_CHUNK = 65_536
 
 
 class LLMError(Exception):
@@ -62,25 +69,135 @@ class LLMError(Exception):
 def post_json(url, headers, body, timeout_s):
     """POST JSON and return the parsed reply. Raises LLMError with a safe message.
 
+    The whole call, from connecting to the last byte, ends by `timeout_s`: a
+    watchdog cuts the connection at the deadline, so no wait (headers, an error
+    body, chunk sizes, the body) can run past it, even if bytes keep trickling
+    in. Socket timeouts alone restart with every byte received.
+
     The key travels in a header, so it can't appear in the URL or in errors.
     """
-    data = json.dumps(body).encode("utf-8")
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    parts = urlsplit(url)
+    connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = connection_class(parts.hostname, parts.port, timeout=timeout_s)
+    deadline = time.monotonic() + timeout_s
+    expired = threading.Event()
+    # The socket, kept from right after connecting: with "Connection: close"
+    # the response takes it over and connection.sock becomes None.
+    opened = []
+
+    def cut_at_deadline():
+        """Watchdog: shutting the socket down makes any blocked read return at once."""
+        expired.set()
+        for sock in opened:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # already closed
+
+    watchdog = threading.Timer(timeout_s, cut_at_deadline)
+    watchdog.daemon = True
+    watchdog.start()
+    response = None
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as error:
-        detail = error.read(MAX_ERROR_DETAIL).decode("utf-8", "replace")
-        raise LLMError(f"HTTP {error.code}: {detail}") from None
-    except (urllib.error.URLError, TimeoutError) as error:
+        connection.connect()
+        opened.append(connection.sock)
+        # If the deadline passed while connecting, the watchdog found no socket
+        # to cut and won't fire again, so stop here instead of carrying on.
+        if expired.is_set():
+            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
+        path = parts.path or "/"
+        if parts.query:
+            path += "?" + parts.query
+        connection.request("POST", path, body=json.dumps(body).encode("utf-8"), headers=headers)
+        response = connection.getresponse()
+        status = response.status
+        raw = read_until(response, deadline, timeout_s)
+    except (OSError, http.client.HTTPException) as error:
+        if expired.is_set():
+            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.") from None
         raise LLMError(f"Could not reach the AI service: {error}") from None
+    finally:
+        watchdog.cancel()
+        if response is not None:
+            response.close()  # a "Connection: close" response owns the socket, not the connection
+        connection.close()
+    if expired.is_set():  # the cut can look like a normal end of the reply
+        raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
+    if status >= 400:
+        detail = raw[:MAX_ERROR_DETAIL].decode("utf-8", "replace")
+        raise LLMError(f"HTTP {status}: {detail}")
+    try:
+        return json.loads(raw)
     except json.JSONDecodeError:
         raise LLMError("The AI service sent a reply that wasn't JSON.") from None
+
+
+def read_until(response, deadline, timeout_s):
+    """Read the whole body in pieces, stopping at `deadline` or MAX_REPLY_BYTES.
+
+    post_json's watchdog makes a blocked read return at the deadline; this
+    loop makes sure we then stop instead of starting another read.
+    """
+    chunks, size = [], 0
+    while True:
+        if response.isclosed():  # a Content-Length body has been read in full
+            return b"".join(chunks)
+        if time.monotonic() >= deadline:
+            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
+        chunk = response.read1(_READ_CHUNK)  # returns as soon as some bytes arrive
+        if not chunk:
+            if response.length:  # the server promised more bytes than it sent
+                raise LLMError("The AI service's reply was cut short.")
+            return b"".join(chunks)
+        size += len(chunk)
+        if size > MAX_REPLY_BYTES:
+            raise LLMError("The AI service's reply was too big.")
+        chunks.append(chunk)
 
 
 # An opening fence of 3+ backticks with an optional language tag, the content,
 # then a closing fence at least as long as the opening one.
 _CODE_FENCE = re.compile(r"^(`{3,})(?!`)[ \t]*[A-Za-z0-9_-]*[ \t]*\n?(.*?)\n?[ \t]*\1`*$", re.DOTALL)
+
+
+# AI calls run on a few threads so the request can stop waiting at a hard
+# deadline (the frontend's proxy gives up after about 30s). A thread can't be
+# stopped from outside, so post_json's watchdog also ends the work itself at
+# the deadline, freeing the thread. When every thread is busy, a new call
+# fails at once instead of queueing and wasting its whole deadline.
+MAX_AI_CALLS = 4
+_AI_CALLS = ThreadPoolExecutor(max_workers=MAX_AI_CALLS, thread_name_prefix="ai-call")
+_FREE_SLOTS = threading.BoundedSemaphore(MAX_AI_CALLS)
+
+
+def call_with_deadline(fn, seconds, *args):
+    """fn(*args), or LLMError if it hasn't finished within `seconds` in total.
+
+    Raises LLMError straight away when MAX_AI_CALLS calls are still running.
+    """
+    if not _FREE_SLOTS.acquire(blocking=False):
+        raise LLMError("The AI service is busy with other questions; try again in a moment.")
+
+    def run():
+        """Do the call on a worker thread, then give its slot back.
+
+        The slot is released when the work really ends, not when the caller
+        stops waiting, so MAX_AI_CALLS bounds the calls actually running.
+        """
+        try:
+            return fn(*args)
+        finally:
+            _FREE_SLOTS.release()  # when the work really ends, not when we stop waiting
+
+    try:
+        future = _AI_CALLS.submit(run)
+    except BaseException:
+        _FREE_SLOTS.release()
+        raise
+    try:
+        return future.result(timeout=seconds)
+    except FutureTimeout:
+        raise LLMError(f"The AI service didn't answer within {seconds:g} seconds.") from None
 
 
 def strip_code_fence(text):
@@ -117,7 +234,7 @@ class OpenRouterClient:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
-        reply = self._post(OPENROUTER_URL, headers, body, self._timeout_s)
+        reply = call_with_deadline(self._post, self._timeout_s, OPENROUTER_URL, headers, body, self._timeout_s)
         try:
             content = reply["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
