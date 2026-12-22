@@ -7,6 +7,7 @@ import { MessageProcessor } from "@a2ui/web_core";
 import AskBox from "./ask-box";
 import { portfolensCatalog } from "./catalog";
 import HoldingsPanel from "./holdings-panel";
+import Logo from "./logo";
 import { suggestionsFor, type Holding } from "./holdings";
 import { getHoldings, getServerHoldings, setHoldings, subscribeHoldings } from "./holdings-store";
 
@@ -219,8 +220,11 @@ export default function Dashboard() {
 
   return (
     <main className="w-full px-4 py-10 sm:px-6 lg:px-10 2xl:px-16">
-      <header className="mb-6 flex flex-wrap items-baseline justify-between gap-4">
-        <h1 className="text-2xl font-bold tracking-tight text-neutral-100">Portfolens</h1>
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <h1 className="flex items-center gap-3 text-2xl font-bold tracking-tight text-neutral-100">
+          <Logo className="h-8 w-auto" />
+          Portfolens
+        </h1>
         {updatedAt && (
           <span className="text-sm text-neutral-400">
             {answer

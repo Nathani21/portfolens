@@ -7,7 +7,7 @@ const LINKS = [
 export default function Footer() {
   return (
     <footer className="mt-auto flex w-full flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-neutral-800 px-4 py-4 text-sm text-neutral-400 sm:px-6 lg:px-10 2xl:px-16">
-      <p>Built by Nathani21</p>
+      <p>Built by Nathaniel Luwaji</p>
       <nav aria-label="Author links" className="flex gap-6">
         {LINKS.map(({ label, href }) => (
           // New tab, so the visitor keeps the dashboard and any answer on it.
