@@ -182,9 +182,31 @@ def holding_line(position):
     return f"- {position['ticker']}: {share}, {today}"
 
 
+def without_figures(positions):
+    """Copies of the positions with only the tickers left for the AI to see.
+
+    Live prices are licensed for the key owner's own use, so nothing worked out
+    from them goes to the AI. A to Z, because the usual order (largest first)
+    would give away which holdings are bigger.
+    """
+    hidden = [{**p, "weight_pct": None, "day_change_pct": None} for p in positions]
+    return sorted(hidden, key=lambda p: p["ticker"])
+
+
+def holdings_text(positions):
+    """The holdings part of an AI prompt, with a warning when there are no figures at all."""
+    lines = [holding_line(p) for p in positions]
+    if positions and all(p["weight_pct"] is None and p["day_change_pct"] is None for p in positions):
+        lines.append(
+            "You can't see any figures. Never say or guess which holdings are bigger, smaller, "
+            "up or down: say what the screen shows instead."
+        )
+    return "\n".join(lines)
+
+
 def build_prompt(question, positions):
     """The instructions for the AI: the holdings, the section kinds, and the question."""
-    holdings = "\n".join(holding_line(p) for p in positions)
+    holdings = holdings_text(positions)
     return f"""You arrange a stock portfolio dashboard to answer the user's question.
 You choose sections; the app fills in every number itself.
 
