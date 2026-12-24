@@ -57,6 +57,9 @@ class GeminiClient:
 
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_KEYS_URL = "https://openrouter.ai/api/v1/auth/keys"
+FREE_MODEL = "openrouter/free"
+KEY_EXCHANGE_TIMEOUT_S = 10
 MAX_ERROR_DETAIL = 200
 MAX_REPLY_BYTES = 1_000_000  # a layout is a few KB; anything this big is wrong
 _READ_CHUNK = 65_536
@@ -242,6 +245,23 @@ class OpenRouterClient:
         if not isinstance(content, str):
             raise LLMError("The AI service's reply had no text.")
         return strip_code_fence(content)
+
+
+def exchange_code(code, verifier, post=post_json):
+    """Swap the one-time code from OpenRouter's approval page for the visitor's key.
+
+    Returns whatever OpenRouter sent as the key (the caller checks it). Raises LLMError.
+    """
+    body = {"code": code, "code_verifier": verifier, "code_challenge_method": "S256"}
+    reply = post(OPENROUTER_KEYS_URL, {"Content-Type": "application/json"}, body, KEY_EXCHANGE_TIMEOUT_S)
+    return reply.get("key") if isinstance(reply, dict) else None
+
+
+def visitor_client(api_key, env=None, post=post_json):
+    """A client using a visitor's own key. Always the free models, so it never spends their credits."""
+    env = os.environ if env is None else env
+    timeout_ms = timeout_from_env(env.get("OPENROUTER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS))
+    return OpenRouterClient(api_key, FREE_MODEL, timeout_ms, post)
 
 
 def timeout_from_env(value):

@@ -1,16 +1,27 @@
 """Portfolens API."""
 
+import logging
 import os
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from agent import clean_question
 from answers import answer_question
 from holdings_input import MAX_HOLDINGS, holdings_from_body
 from layout_agent import layout_from_env
-from llm import make_planner_client
+from llm import LLMError, exchange_code, make_planner_client, visitor_client
 from local_env import load_local_env
+from openrouter_auth import (
+    KEY_MAX_AGE,
+    LOGIN_MAX_AGE,
+    authorize_url,
+    clean_key,
+    frontend_url_from_env,
+    login_from_cookie,
+    new_login,
+)
 from portfolio import portfolio_summary
 from prices import (
     InvalidTicker,
@@ -26,6 +37,7 @@ from ui_builders import (
     update_dashboard_message,
 )
 
+logger = logging.getLogger(__name__)
 app = FastAPI(title="Portfolens API")
 load_local_env()  # before anything reads keys; real environment variables win
 prices, PRICE_MODE = make_price_service()
@@ -33,6 +45,18 @@ planner = make_planner_client()
 # "plan": the AI picks ready-made sections. "a2ui": the AI writes the components.
 AI_LAYOUT = layout_from_env(os.environ.get("AI_LAYOUT"))
 limiter = RateLimiter(limits_from_env())
+# Visitors who connected OpenRouter use their own allowance, not ours. These
+# looser limits only stop one person from filling the few AI slots.
+OWN_KEY_LIMITS = {
+    "per_client_per_minute": 10,
+    "per_client_per_day": 300,
+    "global_per_minute": 60,
+    "global_per_day": 5000,
+}
+own_key_limiter = RateLimiter(OWN_KEY_LIMITS)
+FRONTEND_URL = frontend_url_from_env(os.environ.get("FRONTEND_URL"))
+KEY_COOKIE = "portfolens_openrouter_key"
+LOGIN_COOKIE = "portfolens_openrouter_login"
 
 
 @app.get("/health")
@@ -137,6 +161,7 @@ def ask(body: Question, request: Request):
     either way all numbers come from our code. If the AI is off or its reply
     is unusable, the full dashboard comes back with a reason.
     When the AI is on, questions are rate limited (429 with a message).
+    A visitor who connected OpenRouter is answered with their own key.
     """
     try:
         question = clean_question(body.question)
@@ -145,16 +170,105 @@ def ask(body: Question, request: Request):
     # Checked before the rate limit, so a typo in the holdings doesn't use up a
     # question; prices are fetched after it, so refused requests cost nothing.
     holdings = holdings_or_400(body.holdings)
-    if planner is not None:
-        visitor = client_key(
-            request.headers.get("x-forwarded-for"),
-            request.client.host if request.client else None,
-        )
-        refusal = limiter.check(visitor)
+    own_key = clean_key(request.cookies.get(KEY_COOKIE)) if FRONTEND_URL else None
+    client = visitor_client(own_key) if own_key else planner
+    if client is not None:
+        refusal = (own_key_limiter if own_key else limiter).check(visitor_id(request))
         if refusal:
             raise HTTPException(status_code=429, detail=refusal)
     summary, history = portfolio_for(holdings)
-    return answer_question(question, summary, PRICE_MODE, history, planner, AI_LAYOUT)
+    answer = answer_question(question, summary, PRICE_MODE, history, client, AI_LAYOUT)
+    if own_key and answer["fallback"]:
+        answer["reason"] += " If this keeps happening, disconnect OpenRouter and connect it again."
+    return answer
+
+
+def visitor_id(request):
+    """The visitor's address, for rate limits."""
+    return client_key(
+        request.headers.get("x-forwarded-for"),
+        request.client.host if request.client else None,
+    )
+
+
+# --- Connecting the visitor's own OpenRouter account ---
+# The key lives only in a cookie that page scripts can't read (HttpOnly), and
+# other sites can't make the browser send it with a question (SameSite=Lax).
+# We never store or log it. openrouter_auth.py explains the steps.
+
+def set_private_cookie(response, name, value, max_age):
+    """Set a cookie only this API gets to see. HTTPS-only, except on localhost."""
+    response.set_cookie(
+        name,
+        value,
+        max_age=max_age,
+        path="/api",
+        httponly=True,
+        secure=FRONTEND_URL.startswith("https://"),
+        samesite="lax",
+    )
+
+
+def back_to_site(result):
+    """Send the visitor to the dashboard, which reads ?openrouter=connected or failed."""
+    response = RedirectResponse(f"{FRONTEND_URL}/?openrouter={result}", status_code=303)
+    response.headers["Cache-Control"] = "no-store"
+    response.delete_cookie(LOGIN_COOKIE, path="/api")
+    return response
+
+
+def require_connecting():
+    """404 unless FRONTEND_URL is set, because the visitor couldn't be sent back."""
+    if FRONTEND_URL is None:
+        raise HTTPException(status_code=404, detail="Connecting OpenRouter isn't switched on.")
+
+
+@app.get("/openrouter/status")
+def openrouter_status(request: Request):
+    """Whether visitors can connect OpenRouter, and whether this one has."""
+    connected = FRONTEND_URL is not None and clean_key(request.cookies.get(KEY_COOKIE)) is not None
+    return JSONResponse(
+        {"available": FRONTEND_URL is not None, "connected": connected},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/openrouter/connect")
+def openrouter_connect():
+    """Start connecting: remember the login in a cookie and go to OpenRouter's approval page."""
+    require_connecting()
+    login = new_login()
+    response = RedirectResponse(authorize_url(login, FRONTEND_URL), status_code=303)
+    response.headers["Cache-Control"] = "no-store"
+    set_private_cookie(response, LOGIN_COOKIE, login.to_cookie(), LOGIN_MAX_AGE)
+    return response
+
+
+@app.get("/openrouter/callback")
+def openrouter_callback(request: Request, code: str = Query(""), state: str = Query("")):
+    """OpenRouter sends the visitor here after they approve (or cancel)."""
+    require_connecting()
+    login = login_from_cookie(request.cookies.get(LOGIN_COOKIE), state)
+    if login is None or not code or own_key_limiter.check(visitor_id(request)):
+        return back_to_site("failed")
+    try:
+        key = clean_key(exchange_code(code, login.verifier))
+    except LLMError as error:
+        logger.warning("Connecting OpenRouter failed: %s", error)
+        key = None
+    if key is None:
+        return back_to_site("failed")
+    response = back_to_site("connected")
+    set_private_cookie(response, KEY_COOKIE, key, KEY_MAX_AGE)
+    return response
+
+
+@app.post("/openrouter/disconnect")
+def openrouter_disconnect():
+    """Forget the visitor's key. The key itself can be deleted on OpenRouter's site."""
+    response = JSONResponse({"connected": False})
+    response.delete_cookie(KEY_COOKIE, path="/api")
+    return response
 
 
 def holdings_or_400(holdings_data):
