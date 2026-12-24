@@ -8,7 +8,7 @@ Both fall back to the full dashboard with a reason. Pure: no web imports.
 
 import logging
 
-from agent import fallback_plan, plan_answer
+from agent import fallback_plan, plan_answer, without_figures
 from layout_agent import layout_answer
 from ui_builders import (
     binding_paths,
@@ -28,10 +28,14 @@ def _response(messages, reason):
 
 
 def answer_question(question, summary, mode, history, client, layout="plan"):
-    """A2UI messages answering `question`, plus whether (and why) we fell back."""
+    """A2UI messages answering `question`, plus whether (and why) we fell back.
+
+    The AI only sees figures in demo mode, where the prices are made up.
+    """
+    positions = summary["positions"] if mode == "demo" else without_figures(summary["positions"])
     if layout == "a2ui" and client is not None:
         model = layout_data_model(summary, mode, history, "", "")
-        result, reason = layout_answer(question, summary["positions"], binding_paths(model), client)
+        result, reason = layout_answer(question, positions, binding_paths(model), client)
         if result is not None:
             title, text, components = result
             model["answer"] = {"title": title, "summary": text}
@@ -43,5 +47,5 @@ def answer_question(question, summary, mode, history, client, layout="plan"):
         plan = fallback_plan()
         return _response(create_answer_messages(summary, mode, history, plan), reason)
 
-    plan, reason = plan_answer(question, summary["positions"], client)
+    plan, reason = plan_answer(question, positions, client)
     return _response(create_answer_messages(summary, mode, history, plan), reason)
