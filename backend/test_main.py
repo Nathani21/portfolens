@@ -5,6 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
+from llm import LLMError
+from openrouter_auth import Login, challenge_for
 from prices import FakePrices, PriceError, PriceService
 from rate_limit import RateLimiter
 
@@ -18,6 +20,8 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "planner", None)
     monkeypatch.setattr(main, "AI_LAYOUT", "plan")  # even if backend/.env says a2ui
     monkeypatch.setattr(main, "limiter", RateLimiter())
+    monkeypatch.setattr(main, "own_key_limiter", RateLimiter(main.OWN_KEY_LIMITS))
+    monkeypatch.setattr(main, "FRONTEND_URL", None)  # even if backend/.env sets it
     return TestClient(main.app)
 
 
@@ -346,3 +350,148 @@ def test_bad_questions_are_not_counted(client, monkeypatch):
     monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 1}))
     assert client.post("/ask", json={"question": "  "}).status_code == 400
     assert client.post("/ask", json={"question": "What moved?"}).status_code == 200
+
+
+# --- connecting the visitor's own OpenRouter account ---
+
+SITE = "https://portfolens.example"
+OWN_KEY = "sk-or-v1-visitor"
+OWN_KEY_HEADER = {"Cookie": f"portfolens_openrouter_key={OWN_KEY}"}
+LOGIN = Login("the-state", "the-verifier")
+LOGIN_HEADER = {"Cookie": f"portfolens_openrouter_login={LOGIN.to_cookie()}"}
+
+
+@pytest.fixture
+def site(client, monkeypatch):
+    """A client with connecting switched on, that shows redirects instead of following them."""
+    monkeypatch.setattr(main, "FRONTEND_URL", SITE)
+    client.follow_redirects = False
+    return client
+
+
+def cookies_set(response):
+    """Each Set-Cookie header, by cookie name."""
+    return {line.split("=", 1)[0]: line for line in response.headers.get_list("set-cookie")}
+
+
+def test_connecting_is_off_without_a_frontend_url(client):
+    assert client.get("/openrouter/status").json() == {"available": False, "connected": False}
+    assert client.get("/openrouter/connect").status_code == 404
+    assert client.get("/openrouter/callback").status_code == 404
+
+
+def test_status_says_whether_the_visitor_is_connected(site):
+    assert site.get("/openrouter/status").json() == {"available": True, "connected": False}
+    response = site.get("/openrouter/status", headers=OWN_KEY_HEADER)
+    assert response.json() == {"available": True, "connected": True}
+    assert response.headers["cache-control"] == "no-store"
+    assert OWN_KEY not in response.text
+
+
+def test_connect_goes_to_openrouter_and_hides_the_verifier(site):
+    response = site.get("/openrouter/connect")
+    assert response.status_code == 303
+    url = response.headers["location"]
+    cookie = cookies_set(response)["portfolens_openrouter_login"]
+    state, verifier = cookie.split(";")[0].split("=", 1)[1].split(".")
+    assert url.startswith("https://openrouter.ai/auth?")
+    assert f"state={state}" in url
+    assert f"code_challenge={challenge_for(verifier)}" in url
+    assert verifier not in url
+    for part in ("HttpOnly", "Secure", "SameSite=lax", "Path=/api", "Max-Age=600"):
+        assert part in cookie
+
+
+def test_callback_saves_the_key_in_a_private_cookie(site, monkeypatch):
+    calls = []
+
+    def exchange(code, verifier):
+        """Record the call and return a key."""
+        calls.append((code, verifier))
+        return OWN_KEY
+
+    monkeypatch.setattr(main, "exchange_code", exchange)
+    response = site.get("/openrouter/callback?code=abc&state=the-state", headers=LOGIN_HEADER)
+    assert calls == [("abc", "the-verifier")]
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{SITE}/?openrouter=connected"
+    cookies = cookies_set(response)
+    assert cookies["portfolens_openrouter_key"].startswith(f"portfolens_openrouter_key={OWN_KEY};")
+    for part in ("HttpOnly", "Secure", "SameSite=lax", "Path=/api"):
+        assert part in cookies["portfolens_openrouter_key"]
+    assert "Max-Age=0" in cookies["portfolens_openrouter_login"]
+
+
+@pytest.mark.parametrize(
+    "query, headers",
+    [
+        ("code=abc&state=someone-elses", LOGIN_HEADER),
+        ("code=abc", LOGIN_HEADER),
+        ("state=the-state", LOGIN_HEADER),  # the visitor cancelled
+        ("code=abc&state=the-state", {}),
+    ],
+)
+def test_callback_refuses_a_reply_it_didnt_ask_for(site, monkeypatch, query, headers):
+    monkeypatch.setattr(main, "exchange_code", lambda *args: pytest.fail("must not be called"))
+    response = site.get(f"/openrouter/callback?{query}", headers=headers)
+    assert response.headers["location"] == f"{SITE}/?openrouter=failed"
+    assert "portfolens_openrouter_key" not in cookies_set(response)
+
+
+@pytest.mark.parametrize("result", [LLMError("HTTP 403: Invalid code"), None, "bad key; Path=/"])
+def test_callback_when_openrouter_gives_no_usable_key(site, monkeypatch, result):
+    def exchange(code, verifier):
+        """Fail, or return something that isn't a key."""
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(main, "exchange_code", exchange)
+    response = site.get("/openrouter/callback?code=abc&state=the-state", headers=LOGIN_HEADER)
+    assert response.headers["location"] == f"{SITE}/?openrouter=failed"
+    assert "portfolens_openrouter_key" not in cookies_set(response)
+
+
+def test_disconnect_deletes_the_cookie(site):
+    response = site.post("/openrouter/disconnect")
+    assert response.json() == {"connected": False}
+    assert "Max-Age=0" in cookies_set(response)["portfolens_openrouter_key"]
+
+
+def test_ask_uses_the_visitors_key_and_not_our_budget(site, monkeypatch):
+    keys = []
+
+    def client_for(key):
+        """Record the key and return a planner that works."""
+        keys.append(key)
+        return FakePlanner(PLAN_REPLY)
+
+    monkeypatch.setattr(main, "visitor_client", client_for)
+    monkeypatch.setattr(main, "limiter", RateLimiter({"global_per_day": 1}))
+    for _ in range(3):  # more than our own budget allows
+        response = site.post("/ask", json={"question": "What moved?"}, headers=OWN_KEY_HEADER)
+        assert response.status_code == 200
+        assert response.json()["fallback"] is False
+    assert keys == [OWN_KEY] * 3
+
+
+def test_ask_with_own_key_is_still_limited(site, monkeypatch):
+    monkeypatch.setattr(main, "visitor_client", lambda key: FakePlanner(PLAN_REPLY))
+    monkeypatch.setattr(main, "own_key_limiter", RateLimiter({"per_client_per_minute": 1}))
+    statuses = [
+        site.post("/ask", json={"question": "q"}, headers=OWN_KEY_HEADER).status_code for _ in range(2)
+    ]
+    assert statuses == [200, 429]
+
+
+def test_ask_suggests_reconnecting_when_the_own_key_fails(site, monkeypatch):
+    monkeypatch.setattr(main, "visitor_client", lambda key: FakePlanner("not json"))
+    body = site.post("/ask", json={"question": "q"}, headers=OWN_KEY_HEADER).json()
+    assert body["fallback"] is True
+    assert "connect it again" in body["reason"]
+
+
+def test_ask_ignores_a_cookie_that_isnt_a_key(site):
+    headers = {"Cookie": "portfolens_openrouter_key=nope"}
+    body = site.post("/ask", json={"question": "q"}, headers=headers).json()
+    assert "switched on" in body["reason"]  # no AI, as if there were no cookie

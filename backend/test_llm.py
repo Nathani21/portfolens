@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import pytest
 
@@ -10,10 +12,12 @@ from llm import (
     GeminiClient,
     LLMError,
     OpenRouterClient,
+    exchange_code,
     make_planner_client,
     post_json,
     strip_code_fence,
     timeout_from_env,
+    visitor_client,
 )
 
 
@@ -565,3 +569,57 @@ def test_response_is_closed_when_reading_fails(local_server, monkeypatch):
     with pytest.raises(LLMError, match="too big"):
         post_json(local_server(big_until_close), {}, {}, 2)
     assert closed
+
+# --- the visitor's own OpenRouter account ---
+
+def test_exchange_code_sends_the_verifier_and_returns_the_key():
+    calls = []
+
+    def post(url, headers, body, timeout_s):
+        """Record the call and reply like OpenRouter."""
+        calls.append((url, headers, body))
+        return {"key": "sk-or-v1-new"}
+
+    assert exchange_code("abc", "secret-verifier", post) == "sk-or-v1-new"
+    url, headers, body = calls[0]
+    assert url == "https://openrouter.ai/api/v1/auth/keys"
+    assert body == {"code": "abc", "code_verifier": "secret-verifier", "code_challenge_method": "S256"}
+    assert "Authorization" not in headers  # our own key must not be sent
+
+
+@pytest.mark.parametrize("reply", [{}, [], None, "text"])
+def test_exchange_code_without_a_key_in_the_reply(reply):
+    assert exchange_code("abc", "v", lambda *args: reply) is None
+
+
+def test_exchange_code_stops_waiting_at_the_deadline(monkeypatch):
+    """Even a wait post_json can't cut short, like a stalled DNS lookup."""
+    monkeypatch.setattr(llm, "KEY_EXCHANGE_TIMEOUT_S", 0.1)
+    release = threading.Event()
+
+    def stalled(*args):
+        """Block until the test is over."""
+        release.wait(5)
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(LLMError, match="didn't answer within 0.1 seconds"):
+            exchange_code("abc", "v", stalled)
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+
+
+def test_visitor_client_uses_their_key_and_only_free_models():
+    calls = []
+
+    def post(url, headers, body, timeout_s):
+        """Record the call and reply with an empty object."""
+        calls.append((headers, body))
+        return {"choices": [{"message": {"content": "{}"}}]}
+
+    env = {"OPENROUTER_API_KEY": "ours", "OPENROUTER_MODEL": "some/paid-model"}
+    assert visitor_client("theirs-key", env, post).generate("p", {}) == "{}"
+    headers, body = calls[0]
+    assert headers["Authorization"] == "Bearer theirs-key"
+    assert body["model"] == "openrouter/free"
