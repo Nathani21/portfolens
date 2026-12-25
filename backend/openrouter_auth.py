@@ -67,7 +67,10 @@ def frontend_url_from_env(value):
     Set explicitly, never read from the request: a faked Host header could
     otherwise send a visitor's code to another site.
     """
-    parts = urlsplit((value or "").strip())
+    try:
+        parts = urlsplit((value or "").strip())
+    except ValueError:  # e.g. an unmatched "[": a typo here mustn't stop the API from starting
+        return None
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return None
     return f"{parts.scheme}://{parts.netloc}"

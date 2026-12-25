@@ -253,7 +253,9 @@ def exchange_code(code, verifier, post=post_json):
     Returns whatever OpenRouter sent as the key (the caller checks it). Raises LLMError.
     """
     body = {"code": code, "code_verifier": verifier, "code_challenge_method": "S256"}
-    reply = post(OPENROUTER_KEYS_URL, {"Content-Type": "application/json"}, body, KEY_EXCHANGE_TIMEOUT_S)
+    headers = {"Content-Type": "application/json"}
+    seconds = KEY_EXCHANGE_TIMEOUT_S
+    reply = call_with_deadline(post, seconds, OPENROUTER_KEYS_URL, headers, body, seconds)
     return reply.get("key") if isinstance(reply, dict) else None
 
 

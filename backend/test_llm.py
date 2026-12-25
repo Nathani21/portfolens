@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import pytest
 
@@ -588,6 +590,24 @@ def test_exchange_code_sends_the_verifier_and_returns_the_key():
 @pytest.mark.parametrize("reply", [{}, [], None, "text"])
 def test_exchange_code_without_a_key_in_the_reply(reply):
     assert exchange_code("abc", "v", lambda *args: reply) is None
+
+
+def test_exchange_code_stops_waiting_at_the_deadline(monkeypatch):
+    """Even a wait post_json can't cut short, like a stalled DNS lookup."""
+    monkeypatch.setattr(llm, "KEY_EXCHANGE_TIMEOUT_S", 0.1)
+    release = threading.Event()
+
+    def stalled(*args):
+        """Block until the test is over."""
+        release.wait(5)
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(LLMError, match="didn't answer within 0.1 seconds"):
+            exchange_code("abc", "v", stalled)
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
 
 
 def test_visitor_client_uses_their_key_and_only_free_models():

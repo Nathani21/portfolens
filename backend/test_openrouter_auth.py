@@ -61,6 +61,7 @@ def test_authorize_url():
         (None, None),
         ("site.example", None),
         ("javascript:alert(1)", None),
+        ("https://[site.example", None),  # urlsplit raises for an unmatched bracket
     ],
 )
 def test_frontend_url_from_env(value, expected):
