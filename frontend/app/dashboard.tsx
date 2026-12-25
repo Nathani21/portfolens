@@ -8,6 +8,7 @@ import AskBox from "./ask-box";
 import { portfolensCatalog } from "./catalog";
 import HoldingsPanel from "./holdings-panel";
 import Logo from "./logo";
+import OpenRouterConnect from "./openrouter-connect";
 import { suggestionsFor, type Holding } from "./holdings";
 import { getHoldings, getServerHoldings, setHoldings, subscribeHoldings } from "./holdings-store";
 
@@ -237,6 +238,7 @@ export default function Dashboard() {
       </header>
       {holdings !== undefined && <HoldingsPanel holdings={holdings} onChange={changeHoldings} />}
       {load.kind === "ready" && <AskBox onAsk={ask} busy={asking} suggestions={suggestionsFor(holdings ?? null)} />}
+      {load.kind === "ready" && <OpenRouterConnect />}
       {askError && (
         <p role="alert" className="mb-4 text-sm text-red-400">
           {askError}

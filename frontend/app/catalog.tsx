@@ -152,7 +152,7 @@ export const BadgeApi = {
 
 export const Badge = createComponentImplementation(BadgeApi, ({ props }) => (
   <span
-    className={`mb-4 inline-flex rounded-full border px-3 py-1 text-xs font-medium ${
+    className={`mb-4 inline-flex w-fit rounded-full border px-3 py-1 text-xs font-medium ${
       props.tone === "live"
         ? "border-emerald-800 bg-emerald-950 text-emerald-300"
         : "border-amber-800 bg-amber-950 text-amber-300"
