@@ -8,6 +8,7 @@ import llm
 from agent import FALLBACK_PLAN, plan_answer
 from llm import (
     DEFAULT_TIMEOUT_MS,
+    FREE_MODELS,
     OPENROUTER_URL,
     GeminiClient,
     LLMError,
@@ -180,7 +181,49 @@ def test_openrouter_sends_model_prompt_schema_and_key_in_header():
     assert body["messages"] == [{"role": "user", "content": "prompt"}]
     assert body["response_format"]["type"] == "json_schema"
     assert body["response_format"]["json_schema"]["schema"] == {"type": "object"}
-    assert body["provider"] == {"require_parameters": True}
+    assert "reasoning" not in body  # the router may pick a model that can't switch it off
+
+
+def test_openrouter_tries_several_models_in_order_without_thinking():
+    post = FakePost(reply=chat_reply("{}"))
+    client, _ = make_or({**OR_ENV, "OPENROUTER_MODEL": " a/fast:free , b/backup:free,"}, post)
+    client.generate("p")
+    body = post.calls[0]["body"]
+    assert body["models"] == ["a/fast:free", "b/backup:free"]
+    assert "model" not in body
+    assert body["reasoning"] == {"enabled": False}
+    assert "response_format" not in body  # no schema given
+
+
+@pytest.mark.parametrize("max_seconds, expected", [(6, 6), (999, DEFAULT_TIMEOUT_MS / 1000), (None, DEFAULT_TIMEOUT_MS / 1000)])
+def test_openrouter_uses_the_shorter_time_limit(max_seconds, expected):
+    post = FakePost(reply=chat_reply("{}"))
+    client, _ = make_or(OR_ENV, post)
+    client.generate("p", {}, max_seconds)
+    assert post.calls[0]["timeout_s"] == expected
+
+
+def test_gemini_gives_up_at_the_shorter_time_limit():
+    release = threading.Event()
+
+    class SlowModels:
+        """Stands in for sdk_client.models and never answers in time."""
+
+        def generate_content(self, **kwargs):
+            """Block until the test is over."""
+            release.wait(5)
+
+    class SlowSdk:
+        """An SDK client with slow models."""
+
+        models = SlowModels()
+
+    client = GeminiClient("k", "m", client_factory=lambda key, timeout_ms: SlowSdk())
+    try:
+        with pytest.raises(LLMError, match="didn't answer within 0.1 seconds"):
+            client.generate("p", max_seconds=0.1)
+    finally:
+        release.set()
 
 
 def test_openrouter_reads_its_own_timeout():
@@ -246,7 +289,7 @@ def test_slow_reply_stops_at_the_deadline():
         time.sleep(1)
         return chat_reply("{}")
 
-    client = OpenRouterClient("k", "m", timeout_ms=100, post=slow_post)
+    client = OpenRouterClient("k", ["m"], timeout_ms=100, post=slow_post)
     started = time.monotonic()
     with pytest.raises(LLMError, match="didn't answer within 0.1 seconds"):
         client.generate("p", {})
@@ -610,7 +653,16 @@ def test_exchange_code_stops_waiting_at_the_deadline(monkeypatch):
         release.set()
 
 
-def test_visitor_client_uses_their_key_and_only_free_models():
+@pytest.mark.parametrize(
+    "ours, used",
+    [
+        ("some/paid-model", list(FREE_MODELS)),
+        ("a/fast:free,some/paid-model", list(FREE_MODELS)),  # one paid model could cost them money
+        ("", list(FREE_MODELS)),
+        ("a/fast:free,b/backup:free", ["a/fast:free", "b/backup:free"]),
+    ],
+)
+def test_visitor_client_uses_their_key_and_only_free_models(ours, used):
     calls = []
 
     def post(url, headers, body, timeout_s):
@@ -618,8 +670,8 @@ def test_visitor_client_uses_their_key_and_only_free_models():
         calls.append((headers, body))
         return {"choices": [{"message": {"content": "{}"}}]}
 
-    env = {"OPENROUTER_API_KEY": "ours", "OPENROUTER_MODEL": "some/paid-model"}
+    env = {"OPENROUTER_API_KEY": "ours", "OPENROUTER_MODEL": ours}
     assert visitor_client("theirs-key", env, post).generate("p", {}) == "{}"
     headers, body = calls[0]
     assert headers["Authorization"] == "Bearer theirs-key"
-    assert body["model"] == "openrouter/free"
+    assert body["models"] == used

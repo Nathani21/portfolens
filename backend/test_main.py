@@ -132,7 +132,7 @@ class FakePlanner:
         """`reply` is the JSON text generate() returns."""
         self.reply = reply
 
-    def generate(self, prompt, schema):
+    def generate(self, prompt, schema=None, max_seconds=None):
         """Return the fixed reply."""
         return self.reply
 
