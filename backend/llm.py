@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from urllib.parse import urlsplit
 
-DEFAULT_TIMEOUT_MS = 15_000
+DEFAULT_TIMEOUT_MS = 21_000  # designing a screen takes free models up to about 20s
 MIN_TIMEOUT_MS = 1_000
 MAX_TIMEOUT_MS = 60_000
 
@@ -42,23 +42,35 @@ class GeminiClient:
         """`client_factory(api_key, timeout_ms)` builds the SDK client; tests pass a fake."""
         self._client = client_factory(api_key, timeout_ms)
         self._model = model
+        self._timeout_s = timeout_ms / 1000
 
-    def generate(self, prompt, schema):
-        """Return Gemini's reply text, which the schema keeps as JSON."""
-        response = self._client.models.generate_content(
-            model=self._model,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json",
-                "response_json_schema": schema,
-            },
-        )
+    def generate(self, prompt, schema=None, max_seconds=None):
+        """Return Gemini's reply text as JSON, following `schema` if there is one.
+
+        Gives up after the client's timeout, or `max_seconds` if that's sooner.
+        """
+        seconds = self._timeout_s if max_seconds is None else min(self._timeout_s, max_seconds)
+        config = {"response_mime_type": "application/json"}
+        if schema is not None:
+            config["response_json_schema"] = schema
+
+        def call():
+            """The SDK call; its own timeout ends the work if we stop waiting first."""
+            return self._client.models.generate_content(model=self._model, contents=prompt, config=config)
+
+        response = call_with_deadline(call, seconds)
         return response.text
 
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_KEYS_URL = "https://openrouter.ai/api/v1/auth/keys"
-FREE_MODEL = "openrouter/free"
+# Used with a visitor's key unless OPENROUTER_MODEL lists free models. Chosen by
+# timing every free model on 26 Dec 2026; the list changes often.
+FREE_MODELS = (
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+)
+FREE_ROUTER = "openrouter/free"  # picks a free model at random
 KEY_EXCHANGE_TIMEOUT_S = 10
 MAX_ERROR_DETAIL = 200
 MAX_REPLY_BYTES = 1_000_000  # a layout is a few KB; anything this big is wrong
@@ -211,33 +223,41 @@ def strip_code_fence(text):
 
 
 class OpenRouterClient:
-    """Calls a model on OpenRouter with a JSON schema response format."""
+    """Calls OpenRouter: the first model, or the next one if it's busy or down."""
 
-    def __init__(self, api_key, model, timeout_ms=DEFAULT_TIMEOUT_MS, post=post_json):
+    def __init__(self, api_key, models, timeout_ms=DEFAULT_TIMEOUT_MS, post=post_json):
         """`post(url, headers, body, timeout_s)` returns parsed JSON; tests pass a fake."""
         self._api_key = api_key
-        self._model = model
+        self._models = list(models)
         self._timeout_s = timeout_ms / 1000
         self._post = post
 
-    def generate(self, prompt, schema):
-        """Return the model's reply text, which should be JSON matching `schema`."""
-        body = {
-            "model": self._model,
-            "messages": [{"role": "user", "content": prompt}],
-            "response_format": {
+    def generate(self, prompt, schema=None, max_seconds=None):
+        """Return the model's reply text, which should be JSON (matching `schema`, if given).
+
+        Gives up after the client's timeout, or `max_seconds` if that's sooner.
+        """
+        seconds = self._timeout_s if max_seconds is None else min(self._timeout_s, max_seconds)
+        body = {"messages": [{"role": "user", "content": prompt}]}
+        if len(self._models) == 1:
+            body["model"] = self._models[0]
+        else:
+            body["models"] = self._models  # tried in order
+        if FREE_ROUTER not in self._models:
+            # Thinking first makes free models far too slow. Not sent to the
+            # router, whose random pick may be a model that can't switch it off.
+            body["reasoning"] = {"enabled": False}
+        if schema is not None:
+            body["response_format"] = {
                 "type": "json_schema",
                 # strict=False: our schema has optional fields; parse_plan checks the reply anyway
                 "json_schema": {"name": "plan", "strict": False, "schema": schema},
-            },
-            # only route to models that support response_format
-            "provider": {"require_parameters": True},
-        }
+            }
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
-        reply = call_with_deadline(self._post, self._timeout_s, OPENROUTER_URL, headers, body, self._timeout_s)
+        reply = call_with_deadline(self._post, seconds, OPENROUTER_URL, headers, body, seconds)
         try:
             content = reply["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
@@ -259,11 +279,24 @@ def exchange_code(code, verifier, post=post_json):
     return reply.get("key") if isinstance(reply, dict) else None
 
 
+def models_from_env(value):
+    """OPENROUTER_MODEL as a list: one model, or several separated by commas, best first."""
+    return [model.strip() for model in (value or "").split(",") if model.strip()]
+
+
+def is_free(model):
+    """Whether OpenRouter never charges for this model."""
+    return model.endswith(":free") or model == FREE_ROUTER
+
+
 def visitor_client(api_key, env=None, post=post_json):
-    """A client using a visitor's own key. Always the free models, so it never spends their credits."""
+    """A client using a visitor's own key. Always free models, so it never spends their credits."""
     env = os.environ if env is None else env
+    models = models_from_env(env.get("OPENROUTER_MODEL"))
+    if not models or not all(is_free(model) for model in models):
+        models = FREE_MODELS
     timeout_ms = timeout_from_env(env.get("OPENROUTER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS))
-    return OpenRouterClient(api_key, FREE_MODEL, timeout_ms, post)
+    return OpenRouterClient(api_key, models, timeout_ms, post)
 
 
 def timeout_from_env(value):
@@ -283,10 +316,10 @@ def make_planner_client(env=None, client_factory=_sdk_client, post=post_json):
     """
     env = os.environ if env is None else env
     api_key = env.get("OPENROUTER_API_KEY", "").strip()
-    model = env.get("OPENROUTER_MODEL", "").strip()
-    if api_key and model:
+    models = models_from_env(env.get("OPENROUTER_MODEL"))
+    if api_key and models:
         timeout_ms = timeout_from_env(env.get("OPENROUTER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS))
-        return OpenRouterClient(api_key, model, timeout_ms, post)
+        return OpenRouterClient(api_key, models, timeout_ms, post)
 
     api_key = env.get("GEMINI_API_KEY", "").strip()
     model = env.get("GEMINI_MODEL", "").strip()

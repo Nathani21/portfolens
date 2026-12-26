@@ -45,22 +45,22 @@ Ask a question ("What moved most today?") and an AI chooses how to arrange the d
 
 | Provider | Variables |
 |---|---|
-| OpenRouter (used first if set) | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (e.g. `openrouter/free`), optional `OPENROUTER_TIMEOUT_MS` |
+| OpenRouter (used first if set) | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (one model, or several separated by commas, best first), optional `OPENROUTER_TIMEOUT_MS` |
 | Google Gemini | `GEMINI_API_KEY`, `GEMINI_MODEL`, optional `GEMINI_TIMEOUT_MS` |
 
 With neither set, the ask box shows the full dashboard and says AI answers are off. New Google AI Studio keys (starting `AQ.`) are currently rejected by the Gemini API with `401 ACCESS_TOKEN_TYPE_UNSUPPORTED`, a known Google-side issue, which is why OpenRouter was added.
 
 **Layout modes (`AI_LAYOUT`):**
 - `plan` (default): the AI picks from four ready-made sections (summary cards, all holdings, biggest moves, specific holdings).
-- `a2ui`: the AI writes the A2UI components itself, from nine of Portfolens's components. Every component is checked before it's drawn: only allowed types and properties; figures only through bindings to Portfolens's data (any word the AI writes that contains a digit is removed, though it could still spell a number out in words); one holding per component; required properties present; and at least one data binding. A layout that fails a check shows the full dashboard instead, and the backend logs why (`AI layout rejected: ...`).
+- `a2ui`: the AI writes the A2UI components itself, from nine of Portfolens's components. Every component is checked before it's drawn: only allowed types and properties; figures only through bindings to Portfolens's data (any word the AI writes that contains a digit is removed, though it could still spell a number out in words); one holding per component; required properties present; and at least one data binding. If a layout fails a check or takes too long, the AI gets one more try in `plan` mode, which is much quicker, and only then is the full dashboard shown. The backend logs why (`AI layout rejected: ...` or `AI call failed: ...`).
 
 The live site uses `a2ui`.
 
-**Live site:** AI answers are on, using OpenRouter's free models (`openrouter/free`), because new Gemini keys are currently rejected.
+**Live site:** AI answers are on, using free models on OpenRouter, because new Gemini keys are currently rejected.
 
 **Try it locally:** put the variables in `backend/.env` (see above), then restart uvicorn. The AI client is created when the backend starts, so changes need a restart. Check that `http://127.0.0.1:8000/health` shows `"ai": "on"`.
 
-**Speed:** `openrouter/free` picks an available free model, and free models share capacity, so an answer can take several seconds. After 15 seconds (configurable) the full dashboard is shown instead.
+**Speed:** free models are often busy, and the list changes often, so pick them by timing them rather than using `openrouter/free`, which chooses at random. On 26 December 2026 `nvidia/nemotron-3.5-super-vl:free` took 4 to 19 seconds to design a screen and about 2 seconds in `plan` mode. A question gets up to 21 seconds for a design and 6 more for a plan; it can use two of your daily free requests. Models that can't switch off their thinking step are refused, except through `openrouter/free`.
 
 **Limits:**
 - Per IP address: 5 questions a minute and 30 a day. People sharing one IP address (an office or a mobile network) share this allowance.

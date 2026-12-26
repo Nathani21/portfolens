@@ -41,7 +41,7 @@ class FakeClient:
         self.error = error
         self.prompts = []
 
-    def generate(self, prompt, schema):
+    def generate(self, prompt, schema=None, max_seconds=None):
         """Record the prompt, then return the reply or raise the error."""
         self.prompts.append(prompt)
         if self.error:

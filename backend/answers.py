@@ -8,7 +8,7 @@ Both fall back to the full dashboard with a reason. Pure: no web imports.
 
 import logging
 
-from agent import fallback_plan, plan_answer, without_figures
+from agent import BACKUP_SECONDS, plan_answer, without_figures
 from layout_agent import layout_answer
 from ui_builders import (
     binding_paths,
@@ -44,7 +44,10 @@ def answer_question(question, summary, mode, history, client, layout="plan"):
             except ValueError as error:  # a rule only the final check knows, e.g. weight placement
                 logger.warning("AI layout rejected: %s", error)
                 reason = UNUSABLE_LAYOUT
-        plan = fallback_plan()
+        # Picking ready-made sections is a much smaller job, so try that before giving up.
+        plan, plan_reason = plan_answer(question, positions, client, BACKUP_SECONDS)
+        if plan_reason is None:
+            reason = None
         return _response(create_answer_messages(summary, mode, history, plan), reason)
 
     plan, reason = plan_answer(question, positions, client)
