@@ -99,6 +99,7 @@ def test_generate_sends_model_schema_and_json_mode():
     assert call["contents"] == "prompt"
     assert call["config"] == {
         "response_mime_type": "application/json",
+        "http_options": {"timeout": DEFAULT_TIMEOUT_MS, "retry_options": {"attempts": 1}},
         "response_json_schema": {"type": "object"},
     }
 
@@ -201,6 +202,41 @@ def test_openrouter_uses_the_shorter_time_limit(max_seconds, expected):
     client, _ = make_or(OR_ENV, post)
     client.generate("p", {}, max_seconds)
     assert post.calls[0]["timeout_s"] == expected
+
+
+def test_gemini_frees_its_slot_at_the_shorter_time_limit(monkeypatch):
+    """Regression: the SDK kept its own longer timeout, so the slot stayed taken after we gave up."""
+
+    class PunctualModels:
+        """Stands in for sdk_client.models: waits for the request's own timeout, then fails."""
+
+        def generate_content(self, config, **kwargs):
+            """Without a timeout in the request, wait like the 5-second client."""
+            time.sleep(config.get("http_options", {}).get("timeout", 5000) / 1000)
+            raise TimeoutError("SDK timeout")
+
+    class Sdk:
+        """An SDK client with those models."""
+
+        models = PunctualModels()
+
+    monkeypatch.setattr(llm, "_FREE_SLOTS", threading.BoundedSemaphore(1))
+    client = GeminiClient("k", "m", timeout_ms=5000, client_factory=lambda key, timeout_ms: Sdk())
+    with pytest.raises((LLMError, TimeoutError)):
+        client.generate("p", max_seconds=0.1)
+    time.sleep(0.3)
+    assert llm._FREE_SLOTS.acquire(blocking=False)
+
+
+def test_the_real_gemini_sdk_accepts_our_request_settings():
+    """Checks the setting names against the installed SDK. No network."""
+    types = pytest.importorskip("google.genai.types")
+    models = FakeModels(text="{}")
+    client, _ = make(ENV, models)
+    client.generate("p", {"type": "object"}, 6)
+    config = types.GenerateContentConfig(**models.calls[0]["config"])
+    assert config.http_options.timeout == 6000
+    assert config.http_options.retry_options.attempts == 1
 
 
 def test_gemini_gives_up_at_the_shorter_time_limit():

@@ -50,12 +50,16 @@ class GeminiClient:
         Gives up after the client's timeout, or `max_seconds` if that's sooner.
         """
         seconds = self._timeout_s if max_seconds is None else min(self._timeout_s, max_seconds)
-        config = {"response_mime_type": "application/json"}
+        config = {
+            "response_mime_type": "application/json",
+            # Per request, and without retries, so the worker slot is free again at our deadline.
+            "http_options": {"timeout": int(seconds * 1000), "retry_options": {"attempts": 1}},
+        }
         if schema is not None:
             config["response_json_schema"] = schema
 
         def call():
-            """The SDK call; its own timeout ends the work if we stop waiting first."""
+            """The SDK call, which gets the same time limit."""
             return self._client.models.generate_content(model=self._model, contents=prompt, config=config)
 
         response = call_with_deadline(call, seconds)

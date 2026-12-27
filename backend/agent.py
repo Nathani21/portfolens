@@ -134,7 +134,8 @@ def parse_plan(text, known_tickers):
     """
     try:
         data = json.loads(text)
-    except (TypeError, json.JSONDecodeError):
+    # ValueError covers bad JSON and absurdly long numbers; RecursionError, absurdly deep nesting
+    except (TypeError, ValueError, RecursionError):
         raise PlanError("The AI's reply wasn't valid JSON.") from None
     if not isinstance(data, dict):
         raise PlanError("The AI's reply wasn't a plan.")
@@ -252,4 +253,7 @@ def plan_answer(question, positions, client, max_seconds=None):
         plan = parse_plan(text, {p["ticker"] for p in positions})
     except PlanError as error:
         return fallback_plan(), f"{error} Here's the full dashboard instead."
+    except Exception:  # a bug in our checks must never turn into a 500
+        logger.exception("AI plan check crashed")
+        return fallback_plan(), "The AI's plan couldn't be used, so here's the full dashboard."
     return plan, None

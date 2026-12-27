@@ -135,6 +135,9 @@ def test_parse_plan_cleans_title():
     [
         ("not json", "valid JSON"),
         (None, "valid JSON"),
+        # Python refuses to read a number this long
+        pytest.param('{"title": "t", "extra": ' + "9" * 5000 + "}", "valid JSON", id="huge-number"),
+        pytest.param("[" * 100_000, "valid JSON", id="too-deep"),
         ("[1, 2]", "wasn't a plan"),
         (plan_json(title="   "), "no title"),
         (plan_json(title=42), "no title"),
@@ -230,3 +233,15 @@ def test_both_prompts_use_unknown():
     for prompt in (build_prompt("q", positions), build_layout_prompt("q", positions, {"/totals/value"})):
         assert "- AAPL: 50.0% of the portfolio, today's change unknown" in prompt
         assert "+0.00%" not in prompt
+
+
+def test_plan_answer_survives_a_crash_in_our_checks(monkeypatch, caplog):
+    def crash(text, known_tickers):
+        """Fail in a way parse_plan never should."""
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr("agent.parse_plan", crash)
+    plan, reason = plan_answer("What moved?", POSITIONS, FakeClient(reply=plan_json()))
+    assert plan == FALLBACK_PLAN
+    assert "couldn't be used" in reason
+    assert "a bug" in caplog.text
