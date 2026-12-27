@@ -9,7 +9,14 @@ from pydantic import BaseModel, Field
 
 from agent import clean_question
 from answers import answer_question
-from edgar import Edgar, ReportError, ReportNotFound, ReportNotReady, contact_from_env
+from edgar import (
+    WAIT_S,
+    Edgar,
+    ReportError,
+    ReportNotFound,
+    ReportNotReady,
+    contact_from_env,
+)
 from holdings_input import MAX_HOLDINGS, holdings_from_body
 from layout_agent import layout_from_env
 from llm import LLMError, exchange_code, make_planner_client, visitor_client
@@ -33,6 +40,7 @@ from prices import (
     parse_tickers,
 )
 from rate_limit import RateLimiter, client_key, limits_from_env
+from report_answers import answer_from, search_report
 from ui_builders import (
     create_dashboard_messages,
     update_dashboard_message,
@@ -59,6 +67,7 @@ FRONTEND_URL = frontend_url_from_env(os.environ.get("FRONTEND_URL"))
 KEY_COOKIE = "portfolens_openrouter_key"
 LOGIN_COOKIE = "portfolens_openrouter_login"
 PREVIEW_LENGTH = 160  # characters of each report section
+REPORT_WAIT_S = 4  # for a question, which also needs time for the AI (ANSWER_SECONDS)
 SEC_CONTACT = contact_from_env(os.environ.get("SEC_CONTACT_EMAIL"))
 reports = Edgar(SEC_CONTACT) if SEC_CONTACT else None
 # Reading a report is heavy work for a small server, and uses the SEC's too.
@@ -184,14 +193,28 @@ def ask(body: Question, request: Request):
     # Checked before the rate limit, so a typo in the holdings doesn't use up a
     # question; prices are fetched after it, so refused requests cost nothing.
     holdings = holdings_or_400(body.holdings)
+    client, own_key = ai_client_for(request)
+    summary, history = portfolio_for(holdings)
+    answer = answer_question(question, summary, PRICE_MODE, history, client, AI_LAYOUT)
+    return with_own_key_hint(answer, own_key)
+
+
+def ai_client_for(request):
+    """(client, own key or None) for one question. Raises 429 when the visitor is over a limit.
+
+    The client is the visitor's own OpenRouter account if they connected one, else ours (None = AI is off).
+    """
     own_key = clean_key(request.cookies.get(KEY_COOKIE)) if FRONTEND_URL else None
     client = visitor_client(own_key) if own_key else planner
     if client is not None:
         refusal = (own_key_limiter if own_key else limiter).check(visitor_id(request))
         if refusal:
             raise HTTPException(status_code=429, detail=refusal)
-    summary, history = portfolio_for(holdings)
-    answer = answer_question(question, summary, PRICE_MODE, history, client, AI_LAYOUT)
+    return client, own_key
+
+
+def with_own_key_hint(answer, own_key):
+    """Tell visitors who use their own account what to try when the AI didn't answer."""
     if own_key and answer["fallback"]:
         answer["reason"] += " If this keeps happening, disconnect OpenRouter and connect it again."
     return answer
@@ -203,23 +226,7 @@ def get_report(ticker: str, request: Request):
 
     503 means it's still being read: the browser should ask again in a few seconds.
     """
-    if reports is None:
-        raise HTTPException(status_code=404, detail="Company reports aren't switched on.")
-    try:
-        ticker = clean_ticker(ticker)
-    except InvalidTicker as error:
-        raise HTTPException(status_code=400, detail=str(error)) from None
-    refusal = report_limiter.check(visitor_id(request))
-    if refusal:
-        raise HTTPException(status_code=429, detail=refusal)
-    try:
-        report = reports.report(ticker)
-    except ReportNotFound as error:
-        raise HTTPException(status_code=404, detail=str(error)) from None
-    except ReportNotReady as error:
-        raise HTTPException(status_code=503, detail=str(error)) from None
-    except ReportError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from None
+    report = load_report(ticker, request)
     return {
         "ticker": report.company.ticker,
         "company": report.company.name,
@@ -236,6 +243,59 @@ def get_report(ticker: str, request: Request):
             for section in report.sections
         ],
     }
+
+
+class ReportQuestion(BaseModel):
+    """The body of POST /reports/{ticker}/ask."""
+
+    question: str
+
+
+@app.post("/reports/{ticker}/ask")
+def ask_report(ticker: str, body: ReportQuestion, request: Request):
+    """Answer a question from the company's latest annual report, with checked quotes.
+
+    503 means the report is still being read, and doesn't use up a question.
+    """
+    try:
+        question = clean_question(body.question, "the report")
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    report = load_report(ticker, request, REPORT_WAIT_S)
+    passages = search_report(question, report.sections)
+    # Only count a question against the AI limits if there's something to send
+    client, own_key = ai_client_for(request) if passages else (None, None)
+    # The answer may name the report's year without quoting it
+    years = {report.period_end[:4], report.filed[:4]}
+    answer = answer_from(question, report.company.name, passages, client, years)
+    return {
+        "ticker": report.company.ticker,
+        "company": report.company.name,
+        "period_end": report.period_end,
+        "url": report.url,
+        **with_own_key_hint(answer, own_key),
+    }
+
+
+def load_report(ticker, request, wait_s=WAIT_S):
+    """The report for a ticker, or the matching HTTP error."""
+    if reports is None:
+        raise HTTPException(status_code=404, detail="Company reports aren't switched on.")
+    try:
+        ticker = clean_ticker(ticker)
+    except InvalidTicker as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    refusal = report_limiter.check(visitor_id(request))
+    if refusal:
+        raise HTTPException(status_code=429, detail=refusal)
+    try:
+        return reports.report(ticker, wait_s)
+    except ReportNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+    except ReportNotReady as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
+    except ReportError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from None
 
 
 def visitor_id(request):
