@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from agent import clean_question
 from answers import answer_question
+from edgar import Edgar, ReportError, ReportNotFound, ReportNotReady, contact_from_env
 from holdings_input import MAX_HOLDINGS, holdings_from_body
 from layout_agent import layout_from_env
 from llm import LLMError, exchange_code, make_planner_client, visitor_client
@@ -57,6 +58,19 @@ own_key_limiter = RateLimiter(OWN_KEY_LIMITS)
 FRONTEND_URL = frontend_url_from_env(os.environ.get("FRONTEND_URL"))
 KEY_COOKIE = "portfolens_openrouter_key"
 LOGIN_COOKIE = "portfolens_openrouter_login"
+PREVIEW_LENGTH = 160  # characters of each report section
+SEC_CONTACT = contact_from_env(os.environ.get("SEC_CONTACT_EMAIL"))
+reports = Edgar(SEC_CONTACT) if SEC_CONTACT else None
+# Reading a report is heavy work for a small server, and uses the SEC's too.
+report_limiter = RateLimiter(
+    {"per_client_per_minute": 20, "per_client_per_day": 300, "global_per_minute": 60, "global_per_day": 5000},
+    messages={
+        "global_per_day": "Portfolens has read a lot of reports today. Try again tomorrow.",
+        "global_per_minute": "Lots of people are reading reports right now. Try again in a minute.",
+        "per_client_per_day": "You've reached today's limit for reports. Come back tomorrow.",
+        "per_client_per_minute": "You're opening reports quickly. Try again in a minute.",
+    },
+)
 
 
 @app.get("/health")
@@ -181,6 +195,47 @@ def ask(body: Question, request: Request):
     if own_key and answer["fallback"]:
         answer["reason"] += " If this keeps happening, disconnect OpenRouter and connect it again."
     return answer
+
+
+@app.get("/reports/{ticker}")
+def get_report(ticker: str, request: Request):
+    """The company's latest annual report: where it is and what's in each section.
+
+    503 means it's still being read: the browser should ask again in a few seconds.
+    """
+    if reports is None:
+        raise HTTPException(status_code=404, detail="Company reports aren't switched on.")
+    try:
+        ticker = clean_ticker(ticker)
+    except InvalidTicker as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    refusal = report_limiter.check(visitor_id(request))
+    if refusal:
+        raise HTTPException(status_code=429, detail=refusal)
+    try:
+        report = reports.report(ticker)
+    except ReportNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+    except ReportNotReady as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
+    except ReportError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from None
+    return {
+        "ticker": report.company.ticker,
+        "company": report.company.name,
+        "period_end": report.period_end,
+        "filed": report.filed,
+        "url": report.url,
+        "sections": [
+            {
+                "item": section.item,
+                "title": section.title,
+                "words": len(section.text.split()),
+                "preview": " ".join(section.text.split())[:PREVIEW_LENGTH],
+            }
+            for section in report.sections
+        ],
+    }
 
 
 def visitor_id(request):

@@ -35,6 +35,15 @@ Live prices are for local use only: the free Finnhub and Massive plans are perso
 
 Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
 
+## Company reports
+
+`GET /reports/AAPL` finds a US company's latest annual report (10-K) and splits it into its sections, such as Risk Factors. It's the first step towards asking questions about a report; there's no page for it yet.
+
+- **Source:** EDGAR, the US Securities and Exchange Commission's public database. It's free and needs no key.
+- **Setup:** set `SEC_CONTACT_EMAIL` on the backend. The SEC asks every program for a contact email, so it's sent with each request to them and nowhere else. Leave it empty to switch reports off.
+- **Limits:** at most 5 requests a second go to the SEC (it allows 10). Reports are read one at a time in the background and kept for a day. While one is being read the API answers 503, so ask again after a few seconds.
+- **Not covered:** foreign companies (20-F and 40-F reports). If a report's headings can't be recognised, it comes back as one section called "Full report".
+
 ## AI answers
 
 Ask a question ("What moved most today?") and an AI chooses how to arrange the dashboard: which sections to show (summary cards, all holdings, biggest moves, or specific holdings), plus a short title and a one-sentence summary.

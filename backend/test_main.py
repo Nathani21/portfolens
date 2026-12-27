@@ -5,6 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
+from edgar import Company, Report, ReportError, ReportNotFound, ReportNotReady
+from filings import Section
 from llm import LLMError
 from openrouter_auth import Login, challenge_for
 from prices import FakePrices, PriceError, PriceService
@@ -495,3 +497,74 @@ def test_ask_ignores_a_cookie_that_isnt_a_key(site):
     headers = {"Cookie": "portfolens_openrouter_key=nope"}
     body = site.post("/ask", json={"question": "q"}, headers=headers).json()
     assert "switched on" in body["reason"]  # no AI, as if there were no cookie
+
+
+# --- company reports ---
+
+REPORT = Report(
+    Company("AAPL", "Apple Inc.", 320193),
+    "2026-09-26",
+    "2026-11-03",
+    "https://www.sec.gov/Archives/edgar/data/320193/1/a.htm",
+    [Section("1A", "Risk Factors", "Item 1A. Risk Factors\n" + "word " * 100)],
+)
+
+
+class FakeReports:
+    """Returns REPORT, or raises `error`, and records the tickers asked for."""
+
+    def __init__(self, error=None):
+        """`error` is raised for every ticker if given."""
+        self.error = error
+        self.asked = []
+
+    def report(self, ticker):
+        """The fixed report."""
+        self.asked.append(ticker)
+        if self.error:
+            raise self.error
+        return REPORT
+
+
+def test_reports_are_off_without_a_contact_email(client, monkeypatch):
+    monkeypatch.setattr(main, "reports", None)
+    response = client.get("/reports/AAPL")
+    assert response.status_code == 404
+    assert "switched on" in response.json()["detail"]
+
+
+def test_report_lists_its_sections(client, monkeypatch):
+    fake = FakeReports()
+    monkeypatch.setattr(main, "reports", fake)
+    body = client.get("/reports/aapl").json()
+    assert fake.asked == ["AAPL"]
+    assert (body["company"], body["period_end"], body["filed"]) == ("Apple Inc.", "2026-09-26", "2026-11-03")
+    section = body["sections"][0]
+    assert (section["item"], section["title"], section["words"]) == ("1A", "Risk Factors", 104)
+    assert len(section["preview"]) <= main.PREVIEW_LENGTH
+
+
+@pytest.mark.parametrize(
+    "error, status",
+    [(ReportNotFound("No report."), 404), (ReportNotReady("Still reading."), 503), (ReportError("SEC down."), 502)],
+)
+def test_report_errors(client, monkeypatch, error, status):
+    monkeypatch.setattr(main, "reports", FakeReports(error))
+    response = client.get("/reports/AAPL")
+    assert response.status_code == status
+    assert response.json()["detail"] == str(error)
+
+
+def test_a_bad_report_ticker_is_refused_first(client, monkeypatch):
+    fake = FakeReports()
+    monkeypatch.setattr(main, "reports", fake)
+    assert client.get("/reports/not%20a%20ticker").status_code == 400
+    assert fake.asked == []
+
+
+def test_reports_are_rate_limited_with_their_own_message(client, monkeypatch):
+    monkeypatch.setattr(main, "reports", FakeReports())
+    monkeypatch.setattr(main, "report_limiter", RateLimiter({"per_client_per_minute": 1}, messages={"per_client_per_minute": "Reports: slow down."}))
+    assert client.get("/reports/AAPL").status_code == 200
+    response = client.get("/reports/AAPL")
+    assert (response.status_code, response.json()["detail"]) == (429, "Reports: slow down.")

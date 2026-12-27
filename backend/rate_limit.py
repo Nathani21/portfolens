@@ -67,9 +67,10 @@ def _count_since(times, since):
 class RateLimiter:
     """Sliding-window limits per visitor and for everyone together. Thread-safe."""
 
-    def __init__(self, limits=None, clock=time.monotonic, max_clients=10_000):
-        """`limits` overrides DEFAULT_LIMITS; `clock()` returns seconds (tests pass a fake)."""
+    def __init__(self, limits=None, clock=time.monotonic, max_clients=10_000, messages=None):
+        """`limits` and `messages` override the defaults; `clock()` returns seconds (tests pass a fake)."""
         self._limits = {**DEFAULT_LIMITS, **(limits or {})}
+        self._messages = {**MESSAGES, **(messages or {})}
         self._clock = clock
         self._max_clients = max_clients
         self._everyone = deque()
@@ -92,7 +93,7 @@ class RateLimiter:
             }
             for name, count in counts.items():
                 if count >= self._limits[name]:
-                    return MESSAGES[name]
+                    return self._messages[name]
 
             self._everyone.append(now)
             mine.append(now)
