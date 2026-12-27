@@ -238,7 +238,7 @@ export default function Dashboard() {
       </header>
       {holdings !== undefined && <HoldingsPanel holdings={holdings} onChange={changeHoldings} />}
       {load.kind === "ready" && <AskBox onAsk={ask} busy={asking} suggestions={suggestionsFor(holdings ?? null)} />}
-      {load.kind === "ready" && <OpenRouterConnect />}
+      <OpenRouterConnect hidden={load.kind !== "ready"} />
       {askError && (
         <p role="alert" className="mb-4 text-sm text-red-400">
           {askError}
