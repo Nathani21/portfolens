@@ -1,7 +1,9 @@
 import gzip
 import http.server
 import json
+import socket
 import threading
+import time
 
 import pytest
 
@@ -301,6 +303,35 @@ def test_get_bytes_http_errors(serve, caplog, status, kind, message):
     assert type(caught.value) is kind
     assert str(status) in caplog.text
     assert "me@example.com" not in caplog.text
+
+
+def test_get_bytes_stops_a_slow_trickle_at_the_deadline(monkeypatch):
+    """Regression: each byte restarted the read timeout, so a trickle could go on for hours."""
+    monkeypatch.setattr(edgar, "DOWNLOAD_TIMEOUT_S", 0.3)
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(5)
+
+    def trickle():
+        """Promise a big file, then send one byte every 20 ms for up to 4 seconds."""
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n")
+            try:
+                for _ in range(200):
+                    conn.sendall(b"x")
+                    time.sleep(0.02)
+            except OSError:
+                pass  # the client hung up, as it should
+
+    threading.Thread(target=trickle, daemon=True).start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(ReportError, match="too slow"):
+            get_bytes(f"http://127.0.0.1:{listener.getsockname()[1]}/", {})
+        assert time.monotonic() - started < 2
+    finally:
+        listener.close()
 
 
 def test_get_bytes_when_the_site_is_unreachable(monkeypatch):

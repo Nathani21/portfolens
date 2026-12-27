@@ -38,8 +38,10 @@ fall. {words(60)}</p>
 
 def test_a_whole_report():
     sections = read_report(PAGE)
-    assert [s.item for s in sections] == ["1", "1A", "7", "8"]
-    business, risks, discussion, statements = sections
+    assert [s.item for s in sections] == ["", "1", "1A", "7", "8"]
+    opening, business, risks, discussion, statements = sections
+    assert opening.title == "Start of the report"
+    assert "forward-looking statements" in opening.text
     assert business.title == "Business"
     assert "We make phones & laptops." in business.text
     assert "Demand could fall." in risks.text  # a line break in the source is only a space
@@ -47,7 +49,7 @@ def test_a_whole_report():
     assert "Sales grew." in discussion.text  # after a sentence that mentions Item 8
     assert "Net sales 416,161" in statements.text
     everything = " ".join(s.text for s in sections)
-    for hidden in ("SECRET", "color: red", "aapl-20260926", "Properties", "future"):
+    for hidden in ("SECRET", "color: red", "aapl-20260926", "Properties"):
         assert hidden not in everything
 
 
@@ -124,6 +126,22 @@ def test_an_index_at_the_back_doesnt_hide_the_report():
     assert "engines" in sections[0].text
 
 
+def test_an_index_at_the_front_doesnt_name_the_whole_report_after_its_last_line():
+    index = ["Item 1. Business 1", "Item 1A. Risk Factors 2", "Item 7. Management's Discussion and Analysis 3"]
+    sections = split_sections([*index, *[f"We make engines. {words(50)}"] * 20])
+    assert [s.title for s in sections] == ["Full report"]
+
+
+def test_text_before_the_first_known_heading_is_kept():
+    lines = ["Item 1. Overview", f"We sell shoes. {words(400)}"]
+    for heading in ("1A. Risk Factors", "7. Management's Discussion and Analysis", "8. Financial Statements"):
+        lines += [f"Item {heading}", words(200)]
+    sections = split_sections(lines)
+    assert [s.item for s in sections] == ["", "1A", "7", "8"]
+    assert "We sell shoes." in sections[0].text
+    assert "\n".join(s.text for s in sections) == "\n".join(lines)  # nothing lost or repeated
+
+
 @pytest.mark.parametrize(
     "heading, count, title",
     [
@@ -135,7 +153,8 @@ def test_an_index_at_the_back_doesnt_hide_the_report():
     ],
 )
 def test_a_very_long_last_section_gets_a_fairer_name(heading, count, title):
-    lines = ["Item 1. Business", words(50), "Item 1A. Risk Factors", words(50), heading, words(count)]
+    before = words(count // 10)  # JPMorgan has about 13% of its report before the last heading
+    lines = ["Item 1. Business", before, "Item 1A. Risk Factors", before, heading, words(count)]
     assert split_sections(lines)[-1].title == title
 
 
@@ -166,3 +185,11 @@ def test_a_big_page_is_read_quickly():
     started = time.perf_counter()
     read_report(body)
     assert time.perf_counter() - started < 5
+
+
+def test_a_long_broken_tag_is_read_quickly():
+    """Regression: this took time in proportion to the square of its length, so minutes."""
+    page = "<" + "a" * 200_000
+    started = time.perf_counter()
+    assert html_to_lines(page) == [page]
+    assert time.perf_counter() - started < 2

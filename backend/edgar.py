@@ -97,7 +97,9 @@ def get_bytes(url, headers):
             packed = response.headers.get("Content-Encoding", "").lower() == "gzip"
             unpack = zlib.decompressobj(wbits=31) if packed else None
             chunks, size = [], 0
-            while chunk := response.read(_CHUNK):
+            # read1 returns after each piece that arrives; read would wait for a full
+            # chunk, so a slow trickle could keep it from ever checking the deadline.
+            while chunk := response.read1(_CHUNK):
                 if time.monotonic() > deadline:
                     raise ReportError("The SEC's website is too slow right now. Try again later.")
                 # One byte over the limit is enough to know it's too big

@@ -38,7 +38,8 @@ ITEMS = {
 ITEM_ORDER = {item: position for position, item in enumerate(ITEMS)}
 
 MIN_SECTIONS = 3  # fewer than this means we didn't recognise the report's headings
-MIN_COVERAGE = 0.5  # the share of the report's text the sections must hold
+MIN_COVERAGE = 0.5  # the share of the report's text that must come after the first heading
+MIN_BEFORE_LAST = 0.05  # the share the sections before the last one must hold together
 # Some companies put their accounts, or most of the report, after the last heading.
 # Past this many words the last section isn't what its heading says any more.
 LONG_LAST_SECTION = {"15": 40_000, "16": 2_000}
@@ -47,7 +48,9 @@ MAX_HEADING_LENGTH = 200
 MAX_HEADINGS = 1000
 
 # "<" inside a tag can't happen, so a stray "<" never makes this scan far ahead.
-_TAG = re.compile(r"<(?:(!--)|[!?][^<>]*>|(/?)([A-Za-z][\w:.\-]*)[^<>]*>)")
+# "*+" keeps the whole name once matched; plain "*" would retry every shorter name
+# when the ">" is missing, which takes ages on a long run of letters.
+_TAG = re.compile(r"<(?:(!--)|[!?][^<>]*>|(/?)([A-Za-z][\w:.\-]*+)[^<>]*>)")
 _BLOCKS = {
     "address", "article", "blockquote", "br", "center", "dd", "div", "dl", "dt", "h1", "h2", "h3",
     "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "section", "table", "tbody", "thead", "tr", "ul",
@@ -61,7 +64,7 @@ _NOT_LETTERS = re.compile(r"[^a-z]+")
 
 
 class Section(NamedTuple):
-    """One part of a report. `item` is its number, like "1A", or "" for a whole report."""
+    """One part of a report. `item` is its number, like "1A", or "" if it isn't a numbered item."""
 
     item: str
     title: str
@@ -133,12 +136,16 @@ def heading_item(line):
 def split_sections(lines):
     """The report's sections in order, or one section with everything if they can't be found.
 
+    No text is ever left out: what comes before the first heading (the cover, the
+    contents, or an item whose heading we don't know) is a section of its own.
+
     The same headings also appear in the table of contents, and sometimes on
     every page. So: treat a repeated heading as one, then pick the headings that
     are in the right order and cover the most text. Contents entries cover almost none.
 
-    Some companies only list the items in an index at the back, with page numbers.
-    Then the headings hold almost no text, and we keep the report in one piece.
+    Some companies only list the items in an index at the front or back, with page
+    numbers. Then the headings hold almost no text, or the last one seems to hold
+    all of it, and we keep the report in one piece.
     """
     starts = []  # (line number, item)
     for number, line in enumerate(lines):
@@ -148,10 +155,10 @@ def split_sections(lines):
             if len(starts) >= MAX_HEADINGS:
                 break
     chosen = _best_chain(starts, lines)
-    covered = sum(len(line) for line in lines[chosen[0][0] :]) if chosen else 0
-    if len(chosen) < MIN_SECTIONS or covered < MIN_COVERAGE * sum(len(line) for line in lines):
+    if len(chosen) < MIN_SECTIONS or not _holds_the_report(chosen, lines):
         return [Section("", "Full report", "\n".join(lines))]
-    sections = []
+    opening = lines[: chosen[0][0]]
+    sections = [Section("", "Start of the report", "\n".join(opening))] if opening else []
     for (start, item), (end, _item) in zip(chosen, [*chosen[1:], (len(lines), "")], strict=True):
         text = "\n".join(lines[start:end])
         sections.append(Section(item, ITEMS[item][0], text))
@@ -165,6 +172,15 @@ def split_sections(lines):
     if len(last.text.split()) > LONG_LAST_SECTION.get(last.item, float("inf")):
         sections[-1] = last._replace(title="Rest of the report")
     return sections
+
+
+def _holds_the_report(chosen, lines):
+    """Whether the headings have the report's text under them, or are only an index."""
+    first, last = chosen[0][0], chosen[-1][0]
+    total = sum(len(line) for line in lines)
+    after_first = sum(len(line) for line in lines[first:])
+    before_last = sum(len(line) for line in lines[first:last])
+    return after_first >= MIN_COVERAGE * total and before_last >= MIN_BEFORE_LAST * total
 
 
 def _best_chain(starts, lines):
