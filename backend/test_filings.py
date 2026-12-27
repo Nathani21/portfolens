@@ -139,6 +139,22 @@ def test_a_very_long_last_section_gets_a_fairer_name(heading, count, title):
     assert split_sections(lines)[-1].title == title
 
 
+@pytest.mark.parametrize(
+    "count, with_seven, items",
+    [
+        (3_000, False, ["5", "7", "8"]),  # Bank of America: Item 7's own heading wasn't recognised
+        (3_000, True, ["5", "6", "7", "8"]),
+        (5, False, ["5", "6", "8"]),
+    ],
+)
+def test_a_long_reserved_section_is_really_item_7(count, with_seven, items):
+    lines = ["Item 5. Market for Our Common Stock", words(50), "Item 6. Reserved", words(count)]
+    if with_seven:
+        lines += ["Item 7. Management's Discussion and Analysis", words(50)]
+    lines += ["Item 8. Financial Statements", words(50)]
+    assert [s.item for s in split_sections(lines)] == items
+
+
 def test_no_text_at_all():
     assert split_sections([])[0].text == ""
 

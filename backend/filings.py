@@ -42,6 +42,7 @@ MIN_COVERAGE = 0.5  # the share of the report's text the sections must hold
 # Some companies put their accounts, or most of the report, after the last heading.
 # Past this many words the last section isn't what its heading says any more.
 LONG_LAST_SECTION = {"15": 40_000, "16": 2_000}
+LONG_RESERVED = 2_000  # words; Item 6 is only the word "Reserved" since 2021
 MAX_HEADING_LENGTH = 200
 MAX_HEADINGS = 1000
 
@@ -154,6 +155,12 @@ def split_sections(lines):
     for (start, item), (end, _item) in zip(chosen, [*chosen[1:], (len(lines), "")], strict=True):
         text = "\n".join(lines[start:end])
         sections.append(Section(item, ITEMS[item][0], text))
+    # Bank of America's Item 7 has a heading we don't recognise, so its text lands in Item 6.
+    found = [section.item for section in sections]
+    if "6" in found and "7" not in found:
+        place = found.index("6")
+        if len(sections[place].text.split()) > LONG_RESERVED:
+            sections[place] = Section("7", ITEMS["7"][0], sections[place].text)
     last = sections[-1]
     if len(last.text.split()) > LONG_LAST_SECTION.get(last.item, float("inf")):
         sections[-1] = last._replace(title="Rest of the report")
