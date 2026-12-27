@@ -179,7 +179,9 @@ def _holds_the_report(chosen, lines):
     first, last = chosen[0][0], chosen[-1][0]
     total = sum(len(line) for line in lines)
     after_first = sum(len(line) for line in lines[first:])
-    before_last = sum(len(line) for line in lines[first:last])
+    # Not the headings themselves: in a short report, an index alone could pass
+    headings = {number for number, _item in chosen}
+    before_last = sum(len(lines[number]) for number in range(first, last) if number not in headings)
     return after_first >= MIN_COVERAGE * total and before_last >= MIN_BEFORE_LAST * total
 
 

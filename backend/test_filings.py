@@ -126,9 +126,10 @@ def test_an_index_at_the_back_doesnt_hide_the_report():
     assert "engines" in sections[0].text
 
 
-def test_an_index_at_the_front_doesnt_name_the_whole_report_after_its_last_line():
+@pytest.mark.parametrize("paragraphs", [1, 20])
+def test_an_index_at_the_front_doesnt_name_the_whole_report_after_its_last_line(paragraphs):
     index = ["Item 1. Business 1", "Item 1A. Risk Factors 2", "Item 7. Management's Discussion and Analysis 3"]
-    sections = split_sections([*index, *[f"We make engines. {words(50)}"] * 20])
+    sections = split_sections([*index, *[f"We make engines. {words(50)}"] * paragraphs])
     assert [s.title for s in sections] == ["Full report"]
 
 

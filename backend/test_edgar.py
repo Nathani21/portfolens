@@ -257,6 +257,28 @@ def test_get_bytes_unpacks_gzip_and_sends_our_headers(serve):
     assert seen["User-Agent"] == "Portfolens me@example.com"
 
 
+def test_get_bytes_reads_a_chunked_reply():
+    """The usual way big sites send compressed pages."""
+    packed = gzip.compress(b"report " * 50_000)
+    pieces = [packed[i : i + 100] for i in range(0, len(packed), 100)]
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(5)
+
+    def reply():
+        """Send the page in chunks of 100 bytes."""
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n")
+            conn.sendall(b"".join(b"%x\r\n%b\r\n" % (len(piece), piece) for piece in pieces) + b"0\r\n\r\n")
+
+    threading.Thread(target=reply, daemon=True).start()
+    try:
+        assert get_bytes(f"http://127.0.0.1:{listener.getsockname()[1]}/", {}) == b"report " * 50_000
+    finally:
+        listener.close()
+
+
 def test_get_bytes_without_gzip(serve):
     url, _ = serve(b"plain")
     assert get_bytes(url, {}) == b"plain"
@@ -294,6 +316,7 @@ def test_get_bytes_refuses_broken_downloads(serve, monkeypatch, body, headers):
         (403, ReportError, "isn't accepting our requests"),
         (429, ReportError, "isn't accepting our requests"),
         (500, ReportError, "returned an error"),
+        (302, ReportError, "returned an error"),  # we only use the SEC's direct addresses
     ],
 )
 def test_get_bytes_http_errors(serve, caplog, status, kind, message):
@@ -305,18 +328,30 @@ def test_get_bytes_http_errors(serve, caplog, status, kind, message):
     assert "me@example.com" not in caplog.text
 
 
-def test_get_bytes_stops_a_slow_trickle_at_the_deadline(monkeypatch):
+@pytest.mark.parametrize(
+    "start",
+    [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n",  # the data itself
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;",  # the line with a chunk's size
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n5;",
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",  # no size given, so a cut looks like the end
+        b"HTTP/1.1 200 OK\r\nX-Slow: ",  # the headers
+        b"HTTP/1.1 200 O",  # the first line
+    ],
+    ids=["data", "chunk-size", "chunk-size-close", "no-length", "headers", "status-line"],
+)
+def test_get_bytes_stops_a_slow_trickle_at_the_deadline(monkeypatch, start):
     """Regression: each byte restarted the read timeout, so a trickle could go on for hours."""
     monkeypatch.setattr(edgar, "DOWNLOAD_TIMEOUT_S", 0.3)
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(5)
 
     def trickle():
-        """Promise a big file, then send one byte every 20 ms for up to 4 seconds."""
+        """Send `start`, then one byte every 20 ms for up to 4 seconds."""
         conn, _ = listener.accept()
         with conn:
             conn.recv(65536)
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n")
+            conn.sendall(start)
             try:
                 for _ in range(200):
                     conn.sendall(b"x")
@@ -335,11 +370,11 @@ def test_get_bytes_stops_a_slow_trickle_at_the_deadline(monkeypatch):
 
 
 def test_get_bytes_when_the_site_is_unreachable(monkeypatch):
-    def refuse(*args, **kwargs):
+    def refuse(connection):
         """Fail like a machine with no network."""
-        raise edgar.urllib.error.URLError("no network")
+        raise OSError("no network")
 
-    monkeypatch.setattr(edgar.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(edgar.http.client.HTTPSConnection, "connect", refuse)
     with pytest.raises(ReportError, match="Could not reach"):
         get_bytes("https://www.sec.gov/", {})
 
