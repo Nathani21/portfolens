@@ -38,6 +38,10 @@ ITEMS = {
 ITEM_ORDER = {item: position for position, item in enumerate(ITEMS)}
 
 MIN_SECTIONS = 3  # fewer than this means we didn't recognise the report's headings
+MIN_COVERAGE = 0.5  # the share of the report's text the sections must hold
+# Some companies put their accounts, or most of the report, after the last heading.
+# Past this many words the last section isn't what its heading says any more.
+LONG_LAST_SECTION = {"15": 40_000, "16": 2_000}
 MAX_HEADING_LENGTH = 200
 MAX_HEADINGS = 1000
 
@@ -117,7 +121,12 @@ def heading_item(line):
     words = _NOT_LETTERS.sub(" ", match[3].lower().replace("'", "").replace("\u2019", "")).strip()
     words = words.removeprefix("and ")  # "Items 1 and 2. Business and Properties"
     # Some reports put the title on the next line, leaving only "Item 7." here.
-    return item if not words or words.startswith(ITEMS[item][1]) else None
+    if not words or words.startswith(ITEMS[item][1]):
+        return item
+    # "Item 7. Bank of America Corporation Management's Discussion..." is a heading too.
+    # The full stop tells it apart from a sentence like "Item 7, Management's Discussion, describes...".
+    named = match[3].lstrip().startswith((".", ":")) and any(start in words for start in ITEMS[item][1])
+    return item if named else None
 
 
 def split_sections(lines):
@@ -126,6 +135,9 @@ def split_sections(lines):
     The same headings also appear in the table of contents, and sometimes on
     every page. So: treat a repeated heading as one, then pick the headings that
     are in the right order and cover the most text. Contents entries cover almost none.
+
+    Some companies only list the items in an index at the back, with page numbers.
+    Then the headings hold almost no text, and we keep the report in one piece.
     """
     starts = []  # (line number, item)
     for number, line in enumerate(lines):
@@ -135,12 +147,16 @@ def split_sections(lines):
             if len(starts) >= MAX_HEADINGS:
                 break
     chosen = _best_chain(starts, lines)
-    if len(chosen) < MIN_SECTIONS:
+    covered = sum(len(line) for line in lines[chosen[0][0] :]) if chosen else 0
+    if len(chosen) < MIN_SECTIONS or covered < MIN_COVERAGE * sum(len(line) for line in lines):
         return [Section("", "Full report", "\n".join(lines))]
     sections = []
     for (start, item), (end, _item) in zip(chosen, [*chosen[1:], (len(lines), "")], strict=True):
         text = "\n".join(lines[start:end])
         sections.append(Section(item, ITEMS[item][0], text))
+    last = sections[-1]
+    if len(last.text.split()) > LONG_LAST_SECTION.get(last.item, float("inf")):
+        sections[-1] = last._replace(title="Rest of the report")
     return sections
 
 

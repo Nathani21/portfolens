@@ -87,7 +87,9 @@ def test_odd_pages(page, lines):
         ("Item 16. Form 10-K Summary", "16"),
         ("Item 8.", "8"),
         ("Item 2. Description of Properties", "2"),
+        ("Item 7. Bank of America Corporation and Subsidiaries Management’s Discussion and Analysis", "7"),
         ("Item 7 of this report describes our results.", None),
+        ("Item 7, together with Management's Discussion and Analysis, describes our results.", None),
         ("Item 1A, Risk Factors", "1A"),
         ("Item 17. Something", None),
         ("Item 2B. Something", None),
@@ -111,6 +113,30 @@ def test_a_report_without_item_headings_is_one_section():
     sections = split_sections(["About us", "We make engines.", "Item 1. Business"])
     assert [(s.item, s.title) for s in sections] == [("", "Full report")]
     assert "engines" in sections[0].text
+
+
+def test_an_index_at_the_back_doesnt_hide_the_report():
+    """GE and Intel list the items with page numbers after the report itself."""
+    report = ["About GE Aerospace"] + [f"We make engines. {words(50)}"] * 20
+    index = ["Item 1. Business 4-10", "Item 1A. Risk Factors 11", "Item 7. Management's Discussion and Analysis 20"]
+    sections = split_sections([*report, *index, "Signatures"])
+    assert [s.title for s in sections] == ["Full report"]
+    assert "engines" in sections[0].text
+
+
+@pytest.mark.parametrize(
+    "heading, count, title",
+    [
+        ("Item 16. Form 10-K Summary", 100, "Summary"),
+        ("Item 16. Form 10-K Summary", 3_000, "Rest of the report"),
+        ("Item 15. Exhibits", 16_000, "Exhibits and Financial Statements"),
+        ("Item 15. Exhibits", 50_000, "Rest of the report"),
+        ("Item 9. Changes in and Disagreements With Accountants", 50_000, "Changes in Accountants"),
+    ],
+)
+def test_a_very_long_last_section_gets_a_fairer_name(heading, count, title):
+    lines = ["Item 1. Business", words(50), "Item 1A. Risk Factors", words(50), heading, words(count)]
+    assert split_sections(lines)[-1].title == title
 
 
 def test_no_text_at_all():

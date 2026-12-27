@@ -42,7 +42,7 @@ Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
 - **Source:** EDGAR, the US Securities and Exchange Commission's public database. It's free and needs no key.
 - **Setup:** set `SEC_CONTACT_EMAIL` on the backend. The SEC asks every program for a contact email, so it's sent with each request to them and nowhere else. Leave it empty to switch reports off.
 - **Limits:** at most 5 requests a second go to the SEC (it allows 10). Reports are read one at a time in the background and kept for a day. While one is being read the API answers 503, so ask again after a few seconds.
-- **Not covered:** foreign companies (20-F and 40-F reports). If a report's headings can't be recognised, it comes back as one section called "Full report".
+- **Not covered:** foreign companies (20-F and 40-F reports). If a report's headings can't be recognised, or only appear in an index (as with GE, Intel and Citigroup), it comes back as one section called "Full report".
 
 ## AI answers
 
