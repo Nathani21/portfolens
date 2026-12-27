@@ -22,3 +22,12 @@ export function withoutResult(url: string): string {
   clean.searchParams.delete("openrouter");
   return clean.pathname + clean.search + clean.hash;
 }
+
+export type Note = "connect-failed" | "disconnect-failed" | "disconnected";
+
+/** The note to keep after a status check. One that no longer matches the status is dropped. */
+export function noteAfterCheck(note: Note | null, connected: boolean): Note | null {
+  if (note === null) return null;
+  const staleWhenConnected = note === "connect-failed" || note === "disconnected";
+  return staleWhenConnected === connected ? null : note;
+}

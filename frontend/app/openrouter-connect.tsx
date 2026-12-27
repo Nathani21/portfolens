@@ -1,15 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { connectResult, parseStatus, withoutResult, type OpenRouterStatus } from "./openrouter";
+import { useEffect, useState } from "react";
+import {
+  connectResult,
+  noteAfterCheck,
+  parseStatus,
+  withoutResult,
+  type Note,
+  type OpenRouterStatus,
+} from "./openrouter";
 
-type Note = { text: string; isError: boolean };
-
-const CONNECT_FAILED: Note = { text: "OpenRouter wasn't connected. Please try again.", isError: true };
-const DISCONNECT_FAILED: Note = { text: "Couldn't disconnect. Please try again.", isError: true };
-const DISCONNECTED: Note = {
-  text: "Disconnected. You can also delete the Portfolens key in your OpenRouter account.",
-  isError: false,
+const NOTES: Record<Note, { text: string; isError: boolean }> = {
+  "connect-failed": { text: "OpenRouter wasn't connected. Please try again.", isError: true },
+  "disconnect-failed": { text: "Couldn't disconnect. Please try again.", isError: true },
+  disconnected: {
+    text: "Disconnected. You can also delete the Portfolens key in your OpenRouter account.",
+    isError: false,
+  },
 };
 
 const BUTTON =
@@ -25,62 +32,60 @@ const BUTTON =
  * a disconnect still on its way can update what the visitor sees.
  */
 export default function OpenRouterConnect({ hidden }: { hidden: boolean }) {
-  const [status, setStatus] = useState<OpenRouterStatus | null>(null);
+  const [status, setStatus] = useState<OpenRouterStatus | null>(null); // null = not known yet
   const [note, setNote] = useState<Note | null>(null);
-  const [busy, setBusy] = useState(false);
-  // Counts status checks and disconnects. A status reply only counts if
-  // nothing newer has started since (same idea as ask() in dashboard.tsx).
-  const latestRequest = useRef(0);
-  const disconnecting = useRef(false);
+  const [busy, setBusy] = useState(false); // a disconnect is on its way
+  const [visits, setVisits] = useState(0); // goes up when the visitor comes back to this tab
 
   useEffect(() => {
+    const onVisible = () => {
+      if (!document.hidden) setVisits((count) => count + 1);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
+  // Check the status when the dashboard is ready, when the visitor comes back
+  // (another tab may have changed it) and after every disconnect. Starting a new
+  // check or a disconnect cancels the one before, so an old reply never counts.
+  useEffect(() => {
+    if (hidden || busy) return;
     let cancelled = false;
 
-    async function loadStatus() {
-      const requestId = ++latestRequest.current;
+    async function checkStatus() {
       let body: unknown = null;
       try {
         const response = await fetch("/api/openrouter/status", { cache: "no-store" });
         if (response.ok) body = await response.json();
       } catch {
-        // Not reachable: handled below. Questions still work without it.
+        // Not reachable. Questions still work without it.
       }
-      if (cancelled || requestId !== latestRequest.current) return;
-      // A failed check keeps what we knew; if that's nothing, it counts as switched off.
-      setStatus((previous) => (body === null && previous ? previous : parseStatus(body)));
+      // A failed check changes nothing: keep what we knew and try again next time.
+      if (cancelled || body === null) return;
+      const next = parseStatus(body);
       const result = connectResult(window.location.href);
-      if (result === null) return;
-      if (result === "failed") setNote(CONNECT_FAILED);
-      window.history.replaceState(null, "", withoutResult(window.location.href));
+      setStatus(next);
+      setNote((current) => noteAfterCheck(result === "failed" ? "connect-failed" : current, next.connected));
+      if (result !== null) window.history.replaceState(null, "", withoutResult(window.location.href));
     }
 
-    // Another tab may have connected or disconnected in the meantime.
-    const onVisible = () => {
-      if (!document.hidden && !disconnecting.current) loadStatus();
-    };
-
-    loadStatus();
-    document.addEventListener("visibilitychange", onVisible);
+    checkStatus();
     return () => {
       cancelled = true;
-      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, []);
+  }, [hidden, busy, visits]);
 
   async function disconnect() {
-    latestRequest.current += 1;
-    disconnecting.current = true;
     setBusy(true);
     setNote(null);
     try {
       const response = await fetch("/api/openrouter/disconnect", { method: "POST" });
       if (!response.ok) throw new Error();
       setStatus({ available: true, connected: false });
-      setNote(DISCONNECTED);
+      setNote("disconnected");
     } catch {
-      setNote(DISCONNECT_FAILED);
+      setNote("disconnect-failed");
     } finally {
-      disconnecting.current = false;
       setBusy(false);
     }
   }
@@ -106,9 +111,12 @@ export default function OpenRouterConnect({ hidden }: { hidden: boolean }) {
           </a>
         )}
       </div>
-      {note && !(status.connected && note === DISCONNECTED) && (
-        <p role={note.isError ? "alert" : "status"} className={`mt-2 ${note.isError ? "text-red-400" : ""}`}>
-          {note.text}
+      {note && (
+        <p
+          role={NOTES[note].isError ? "alert" : "status"}
+          className={`mt-2 ${NOTES[note].isError ? "text-red-400" : ""}`}
+        >
+          {NOTES[note].text}
         </p>
       )}
     </div>
