@@ -4,7 +4,7 @@ import pytest
 
 from layout_agent import (
     CONTENT_ID,
-    LAYOUT_SCHEMA,
+    LAYOUT_SECONDS,
     MAX_COMPONENTS,
     LayoutError,
     build_layout_prompt,
@@ -303,12 +303,6 @@ def test_prompt_lists_paths_holdings_and_question():
     assert f'"id": "{CONTENT_ID}"' in prompt
 
 
-def test_schema_lists_the_ai_component_types():
-    types = LAYOUT_SCHEMA["properties"]["components"]["items"]["properties"]["component"]["enum"]
-    assert "HoldingRow" in types and "StatCard" in types
-    assert "AnswerCard" not in types and "Badge" not in types
-
-
 @pytest.mark.parametrize("value, expected", [("a2ui", "a2ui"), (" A2UI ", "a2ui"), ("plan", "plan"), ("", "plan"), (None, "plan"), ("magic", "plan")])
 def test_layout_from_env(value, expected):
     assert layout_from_env(value) == expected
@@ -320,19 +314,20 @@ class FakeClient:
     def __init__(self, reply=None, error=None):
         self.reply, self.error, self.calls = reply, error, []
 
-    def generate(self, prompt, schema):
-        self.calls.append((prompt, schema))
+    def generate(self, prompt, schema=None, max_seconds=None):
+        self.calls.append((prompt, schema, max_seconds))
         if self.error:
             raise self.error
         return self.reply
 
 
-def test_layout_answer_uses_the_layout_schema():
+def test_layout_answer_sends_no_schema():
+    """Regression: a schema listing only id and component made strict models leave out all data."""
     client = FakeClient(reply(GOOD))
     layout, reason = layout_answer("How is Apple?", SUMMARY["positions"], PATHS, client)
     assert reason is None
     assert layout[0] == "Apple today"
-    assert client.calls[0][1] is LAYOUT_SCHEMA
+    assert client.calls[0][1:] == (None, LAYOUT_SECONDS)
 
 
 def test_layout_answer_logs_and_falls_back_on_ai_error(caplog):

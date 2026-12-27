@@ -72,29 +72,9 @@ REQUIRED = {
     "HoldingRow": ("ticker", "value", "change"),
 }
 
-# Sent to the AI as the structured-output schema. Component properties are
-# open here and checked by parse_layout, so one schema covers every type.
-LAYOUT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "title": {"type": "string", "description": "A short heading, no numbers."},
-        "summary": {"type": "string", "description": "One sentence in words, no numbers."},
-        "components": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": MAX_COMPONENTS,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "component": {"type": "string", "enum": sorted(AI_COMPONENTS)},
-                },
-                "required": ["id", "component"],
-            },
-        },
-    },
-    "required": ["title", "summary", "components"],
-}
+# Seconds to wait for a layout. With BACKUP_SECONDS in agent.py this must stay
+# under the 30s or so that the frontend's proxy waits.
+LAYOUT_SECONDS = 21
 
 
 class LayoutError(ValueError):
@@ -357,8 +337,11 @@ Question: {question}"""
 
 def layout_answer(question, positions, allowed_paths, client):
     """Return (layout, reason). layout is (title, summary, components) or None on any problem."""
+    prompt = build_layout_prompt(question, positions, allowed_paths)
     try:
-        text = client.generate(build_layout_prompt(question, positions, allowed_paths), LAYOUT_SCHEMA)
+        # No schema on purpose. A partial one makes strict models leave out every
+        # property it doesn't list, so no data; parse_layout checks the reply anyway.
+        text = client.generate(prompt, max_seconds=LAYOUT_SECONDS)
     except Exception as error:  # noqa: BLE001 - any SDK or network failure shows the dashboard
         logger.warning("AI call failed: %s: %s", type(error).__name__, error)
         return None, "The AI couldn't answer right now, so here's the full dashboard."
