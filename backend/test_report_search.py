@@ -6,9 +6,7 @@ from filings import Section
 from report_search import (
     LONGEST_LINE,
     PASSAGE_WORDS,
-    TableHeading,
     best_passages,
-    next_heading,
     split_passages,
     stem,
     stems,
@@ -30,7 +28,7 @@ REPORT = [
 @pytest.mark.parametrize(
     "word, expected",
     [("risks", "risk"), ("companies", "company"), ("sales", "sale"), ("business", "business"), ("gas", "gas"),
-     ("analysis", "analysis"), ("ties", "tie"), ("status", "status")],
+     ("analysis", "analysis"), ("ties", "tie"), ("status", "status"), ("losses", "loss"), ("taxes", "tax")],
 )
 def test_stem(word, expected):
     assert stem(word) == expected
@@ -98,23 +96,7 @@ def test_a_huge_report_is_searched_quickly():
     assert time.perf_counter() - started < 3
 
 
-@pytest.mark.parametrize(
-    "line, scale",
-    [
-        ("(In millions, except per-share amounts)", "million"),
-        ("(Dollars in thousands)", "thousand"),
-        ("($ in billions)", "billion"),
-        ("(millions of dollars)", "million"),
-        ("Year ended December 31, (in millions, except ratios) 2025 2024", "million"),
-        ("This could cost us millions of dollars", ""),
-        ("We invest in millions of trees", ""),
-    ],
-)
-def test_the_unit_in_a_tables_heading(line, scale):
-    assert next_heading(TableHeading(), line).scale == scale
-
-
-def test_a_paragraph_ends_a_table():
-    heading = next_heading(TableHeading("million"), "Net sales 5 6")
-    assert heading.scale == "million"
-    assert next_heading(heading, filler(30) + ".") == TableHeading()
+@pytest.mark.parametrize("question", ["What was the loss?", "What were the losses?"])
+def test_loss_and_losses_find_the_same_passage(question):
+    passages = split_passages([Section("7", "Results", "Net loss was $10 million.")])
+    assert best_passages(question, passages, 1) == passages

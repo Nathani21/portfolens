@@ -10,21 +10,16 @@ import re
 from collections import Counter
 from typing import NamedTuple
 
+from report_tables import TableHeading, is_prose, next_heading
+
 PASSAGE_WORDS = 170  # roughly one long paragraph
+MAX_TABLE_PASSAGES = 20  # how far back to look for a table's heading
 LONGEST_LINE = 300  # words; longer paragraphs are split between sentences
 TITLE_BONUS = 2.0  # for passages in a section whose title is about the question
 SYNONYM_WEIGHT = 0.5  # compared with a word the visitor really used
 
 _WORD = re.compile(r"[a-z0-9]+")
 _SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
-# "(In millions, except per-share amounts)", "Dollars in millions", "(millions of dollars)"
-_SCALE = re.compile(
-    r"(?:^|[(,$]\s*|\b(?:dollars|amounts) )in (thousand|million|billion)s\b"
-    r"|\((thousand|million|billion)s of (?:u\.s\. )?dollars",
-    re.IGNORECASE,
-)
-_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
-PROSE_WORDS = 25  # a line this long that ends in a full stop is a paragraph, not part of a table
 _STOP_WORDS = frozenset(
     re.findall(
         r"\w+",
@@ -61,14 +56,6 @@ _SYNONYMS = {
 }
 
 
-class TableHeading(NamedTuple):
-    """What a table's heading says about the rows below it. Rows make no sense without it."""
-
-    scale: str = ""  # "million" if its figures are in millions
-    has_exceptions: bool = False  # "in millions, except per-share amounts"
-    columns: str = ""  # the line with the years, such as "Years ended 2026 2025 2024"
-
-
 class Passage(NamedTuple):
     """A piece of a report, and the title of the section it's in."""
 
@@ -77,24 +64,12 @@ class Passage(NamedTuple):
     heading: TableHeading = TableHeading()  # of the table it starts in the middle of, if any
 
 
-def next_heading(heading, line):
-    """The table heading that holds after `line`, given the one before it."""
-    if line.endswith(".") and len(line.split()) >= PROSE_WORDS:
-        heading = TableHeading()  # a paragraph ends the table
-    scale = _SCALE.search(line)
-    if scale:
-        word = (scale[1] or scale[2]).lower()
-        # A new table, so the last one's years no longer hold
-        heading = TableHeading(word, "except" in line.lower() or "per share" in line.lower())
-    if len(set(_YEAR.findall(line))) >= 2 and len(line.split()) < PROSE_WORDS:
-        heading = heading._replace(columns=line)
-    return heading
-
-
 def stem(word):
     """A word without its plural ending, so "risks" matches "risk". Simple on purpose."""
     if len(word) > 4 and word.endswith("ies"):
         return word[:-3] + "y"
+    if word.endswith(("sses", "xes", "ches", "shes")):  # losses, taxes, branches
+        return word[:-2]
     if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
         return word[:-1]
     return word
@@ -110,18 +85,36 @@ def split_passages(sections):
     passages = []
     for section in sections:
         lines, count = [], 0
-        heading = start = TableHeading()
         for line in section.text.split("\n"):
             for piece in _short_pieces(line):
                 lines.append(piece)
                 count += len(piece.split())
-                heading = next_heading(heading, piece)
                 if count >= PASSAGE_WORDS:
-                    passages.append(Passage(section.title, "\n".join(lines), start))
-                    lines, count, start = [], 0, heading
+                    passages.append(Passage(section.title, "\n".join(lines)))
+                    lines, count = [], 0
         if lines:
-            passages.append(Passage(section.title, "\n".join(lines), start))
+            passages.append(Passage(section.title, "\n".join(lines)))
     return passages
+
+
+def with_heading(passages, i):
+    """passages[i] with the heading of the table it starts in the middle of, if any.
+
+    Only done for the passages we use: a big report has a thousand, and reading them all is slow.
+    """
+    lines, first = [], i
+    # Back to the last paragraph, which is where the table must have started after
+    while not any(is_prose(line) for line in lines) and first > 0 and passages[first - 1].section == passages[i].section:
+        if i - first == MAX_TABLE_PASSAGES:
+            break
+        first -= 1
+        lines = passages[first].text.split("\n") + lines
+    # If we stopped early, the unit isn't known until a heading gives one
+    found_start = first == 0 or passages[first - 1].section != passages[i].section or any(map(is_prose, lines))
+    heading = TableHeading(is_unsure=not found_start)
+    for line in lines:
+        heading = next_heading(heading, line)
+    return passages[i]._replace(heading=heading)
 
 
 def _short_pieces(line):
@@ -175,4 +168,4 @@ def best_passages(question, passages, limit):
 
     scores = [score(i) for i in range(len(passages))]
     ranked = sorted((i for i, value in enumerate(scores) if value > 0), key=lambda i: -scores[i])
-    return [passages[i] for i in ranked[:limit]]
+    return [with_heading(passages, i) for i in ranked[:limit]]

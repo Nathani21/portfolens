@@ -10,11 +10,12 @@ Pure logic: the AI client is passed in.
 import json
 import logging
 import re
-from decimal import Decimal
 from typing import NamedTuple
 
 from agent import clean_text
-from report_search import TableHeading, best_passages, next_heading, split_passages
+from report_figures import Evidence, clip, evidence_from, figure_start, read_figures
+from report_search import best_passages, split_passages
+from report_tables import TableHeading, describe, is_row, next_heading, scale_of_row
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +59,8 @@ UNCHECKED = "The AI's answer couldn't be checked against the report, so here are
 PARTLY_LEFT_OUT = "Part of the AI's answer couldn't be checked against the report, so it was left out."
 NUMBERS_LEFT_OUT = "The AI's summary had a number that isn't in its quotes, so it was left out. Here's what the report says."
 
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|\n")
-# A number with its unit, so "416 billion" doesn't pass for a quote's "416 million"
-_FIGURE = re.compile(r"(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(thousand|million|billion|trillion|percent|%))?", re.IGNORECASE)
-_UNITS = {"": 1, "thousand": 10**3, "million": 10**6, "billion": 10**9, "trillion": 10**12}
-_ROUNDING = Decimal("0.005")  # a rounded figure may be at most 0.5% off
-_FORM_NAME = re.compile(r"\b(?:form\s+)?10-[KQ]\b", re.IGNORECASE)
 # Characters that look alike but differ between the report and what an AI types. One for one, so places still match.
 _LOOKALIKES = str.maketrans("\u2018\u2019\u201c\u201d\u2010\u2011\u2012\u2013\u2014\n", "''\"\"----- ")
 
@@ -74,6 +71,7 @@ class Quote(NamedTuple):
     text: str
     section: str
     heading: TableHeading = TableHeading()  # of its table, if it's a table row
+    evidence: Evidence = Evidence()  # the numbers it proves
 
 
 def build_prompt(question, company, passages):
@@ -87,6 +85,7 @@ Rules:
 - "quote": a sentence or table row that proves the point, copied exactly, word for word, from the passages. Use a different one for each point.
 - "sentence": one short sentence in plain English, for someone who isn't an expert. Say only what its quote says.
 - Write a number only if it's also in the quote, with its unit, such as "million". A table row's unit and years are in the table's heading: in a table in millions, 12,345 is "12,345 million" or "12.3 billion".
+- A number in brackets, like (416), is negative: call it a loss or a decrease.
 - Say which year a number is for. If the question doesn't name a year, use the latest.
 - If the passages cover the topic but not the exact point asked, such as competition without naming competitors, say what the report does say and what it leaves out.
 - If the passages have nothing about the topic, set "found" to false and "points" to [].
@@ -115,100 +114,60 @@ def find_quote(quote, passages):
         start = text.find(wanted)
         if start < 0:
             continue
-        return Quote(
-            whole_sentences(passage.text, start, start + len(wanted)), passage.section, heading_at(passage, start)
-        )
+        return make_quote(passage, start, start + len(wanted))
     return None
 
 
 def heading_at(passage, place):
-    """The heading of the table row at `place` in the passage. Empty for ordinary sentences."""
-    line_start = passage.text.rfind("\n", 0, place) + 1
-    line = passage.text[line_start:].split("\n", 1)[0]
-    if line.endswith(".") or not _FIGURE.search(line):
-        return TableHeading()
+    """The table heading that holds for the line at `place` in the passage."""
     heading = passage.heading
-    for earlier in passage.text[:line_start].split("\n"):
+    for earlier in passage.text[: passage.text.rfind("\n", 0, place) + 1].split("\n")[:-1]:
         heading = next_heading(heading, earlier)
     return heading
 
 
-def describe(heading, start=""):
-    """A table heading in words, after `start`, or "" if there's nothing to say."""
-    parts = [f"in {heading.scale}s" + (", with exceptions" if heading.has_exceptions else "")] if heading.scale else []
-    if heading.columns:
-        parts.append(f"columns: {clip(heading.columns, 30)}")
-    return start + "; ".join(parts) if parts else ""
-
-
 def whole_sentences(text, start, end):
-    """text[start:end] grown to full sentences, so a quote can't stop inside a number or leave out a "not"."""
+    """Where text[start:end] begins and ends as full sentences, so it can't leave out a "not"; and if it was too long."""
     breaks = list(_SENTENCE_BREAK.finditer(text))
     first = max((b.end() for b in breaks if b.end() <= start), default=0)
     last = min((b.start() for b in breaks if b.start() >= end), default=len(text))
-    if len(text[first:end].split()) > MAX_QUOTE_WORDS:
-        # The part that was quoted would be cut off, so begin there instead
-        first = max(text.rfind(" ", first, start) + 1, first)
-        return "\u2026" + clip(text[first:last], MAX_QUOTE_WORDS)
-    return clip(text[first:last], MAX_QUOTE_WORDS)
+    if len(text[first:end].split()) <= MAX_QUOTE_WORDS:
+        return first, last, False
+    # The part that was quoted would be cut off, so begin there instead
+    return max(figure_start(text, text.rfind(" ", first, start) + 1), first), last, True
 
 
-def clip(text, max_words):
-    """The text on one line, cut to `max_words` words."""
-    words = text.split()
-    return " ".join(words[:max_words]) + ("\u2026" if len(words) > max_words else "")
+def make_quote(passage, start, end):
+    """The Quote for a place in a passage, with the numbers it proves."""
+    first, last, begins_late = whole_sentences(passage.text, start, end)
+    evidence, table = Evidence(), TableHeading()
+    shown, words_left, place = [], MAX_QUOTE_WORDS, first
+    for part in passage.text[first:last].split("\n"):  # a quote can cover several table rows
+        if words_left <= 0:
+            shown[-1] = shown[-1].rstrip("\u2026") + "\u2026"
+            break
+        piece = clip(part, words_left)
+        shown.append(piece)
+        words_left -= len(part.split())
+        line = passage.text[passage.text.rfind("\n", 0, place) + 1 :].split("\n", 1)[0]
+        scale = ""
+        if is_row(line):
+            heading = heading_at(passage, place)
+            scale = scale_of_row(line, heading)
+            table = table if any(table) else heading
+            # A row's years and dates are in its table's heading
+            evidence |= Evidence(years=frozenset(_YEAR.findall(heading.columns)))
+            evidence |= evidence_from([figure for figure in read_figures(heading.columns) if figure.kind == "day"])
+        evidence |= evidence_from(read_figures(piece), scale)
+        place += len(part) + 1
+    text = ("\u2026" if begins_late else "") + " ".join(shown)
+    return Quote(text, passage.section, table, evidence)
 
 
-def figures(text):
-    """Every (number, unit) in the text, such as ("416", "million"). The name "10-K" doesn't count."""
-    found = _FIGURE.findall(_FORM_NAME.sub(" ", text))
-    return {(number, unit.lower().replace("percent", "%")) for number, unit in found}
-
-
-def quoted_figures(quote):
-    """figures() of a quote, with the unit from the table's heading for a table row."""
-    scale = quote.heading.scale
-    # A row's years are in its table's heading
-    years = {(year, "") for year in re.findall(r"\b(?:19|20)\d\d\b", quote.heading.columns)}
-    if not scale or "share" in quote.text.lower():
-        return figures(quote.text) | years
-    found = years
-    for number, unit in figures(quote.text):
-        is_year = len(number) == 4 and number.startswith(("19", "20"))
-        is_exception = quote.heading.has_exceptions and "." in number  # such as earnings per share
-        found.add((number, unit if unit or is_year or is_exception else scale))
-    return found
-
-
-def is_supported(figure, allowed):
-    """Whether a figure is one of the allowed ones, or a close rounding, such as 416.2 billion for 416,161 million."""
-    if figure in allowed:
-        return True
-    number, unit = figure
-    if unit == "%":
-        return False
-    amount = _amount(number, unit)
-    # Half of the last digit shown: 0.05 billion for "416.2 billion"
-    half_digit = _amount("0.5", unit) / 10 ** len(number.partition(".")[2])
-    for other in allowed:
-        if other[1] == "%":
-            continue
-        exact = _amount(*other)
-        slack = min(half_digit, exact * _ROUNDING) if unit else 0  # "416" alone is never a rounding
-        if abs(amount - exact) <= slack:
-            return True
-    return False
-
-
-def _amount(number, unit):
-    """("416.2", "million") as 416200000."""
-    return Decimal(number.replace(",", "")) * _UNITS[unit]
-
-
-def parse_answer(text, passages, known_numbers=()):
+def parse_answer(text, passages, known_years=()):
     """(answer, quotes, reason) from the AI's reply. Raises ValueError if nothing in it can be trusted.
 
-    `known_numbers` are numbers the answer may use without a quote, such as the report's year.
+    `known_years` are years the answer may name without a quote, such as the report's own.
     """
     try:
         data = json.loads(text)
@@ -233,12 +192,14 @@ def parse_answer(text, passages, known_numbers=()):
         raise ValueError("None of its quotes are in the report.")
 
     quotes = list(dict.fromkeys(quote for _sentence, quote in checked))
-    allowed = {(number, "") for number in known_numbers}
+    allowed = Evidence(years=frozenset(known_years))
     for quote in quotes:
-        allowed |= quoted_figures(quote)
+        allowed |= quote.evidence
     sentences = []
     for sentence, _quote in checked:
-        unsupported = [figure for figure in figures(sentence) if not is_supported(figure, allowed)]
+        unsupported = [
+            sentence[figure.start : figure.end] for figure in read_figures(sentence) if not allowed.supports(figure)
+        ]
         if unsupported:
             logger.warning("AI sentence has numbers that aren't in its quotes: %s in %r", unsupported, sentence)
         elif sentence:
@@ -253,7 +214,7 @@ def search_report(question, sections):
     return best_passages(question, split_passages(sections), MAX_PASSAGES)
 
 
-def answer_from(question, company, passages, client, known_numbers=()):
+def answer_from(question, company, passages, client, known_years=()):
     """{"answer", "quotes", "fallback", "reason"} for a question, given search_report()'s passages."""
     if not passages:
         return _result(None, [], NOTHING_FOUND)
@@ -265,7 +226,7 @@ def answer_from(question, company, passages, client, known_numbers=()):
         logger.warning("AI call failed: %s: %s", type(error).__name__, error)
         return _best_matches(passages, AI_FAILED)
     try:
-        return _result(*parse_answer(text, passages, known_numbers))
+        return _result(*parse_answer(text, passages, known_years))
     except ValueError as error:
         logger.warning("AI report answer rejected: %s", error)
     except Exception:  # a bug in our checks must never turn into a 500

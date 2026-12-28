@@ -13,14 +13,18 @@ from report_answers import (
     NUMBERS_LEFT_OUT,
     PARTLY_LEFT_OUT,
     UNCHECKED,
-    Quote,
     answer_from,
     build_prompt,
-    figures,
     find_quote,
     parse_answer,
 )
-from report_search import Passage, split_passages
+from report_search import Passage, split_passages, with_heading
+
+
+def bare(result):
+    """parse_answer()'s result with only the words and section of each quote."""
+    answer, quotes, reason = result
+    return answer, [q[:2] for q in quotes], reason
 
 PASSAGES = [
     Passage("Business", "We design and sell athletic footwear.\nOur competitors\u2019 prices are \u201clow\u201d\u2014and falling."),
@@ -71,7 +75,7 @@ def ask(client, passages=PASSAGES):
     ],
 )
 def test_a_real_quote_comes_back_in_the_reports_own_words(quote, expected):
-    assert find_quote(quote, PASSAGES) == Quote(expected, "Business")
+    assert find_quote(quote, PASSAGES)[:2] == (expected, "Business")
 
 
 @pytest.mark.parametrize(
@@ -99,7 +103,7 @@ def test_a_changed_or_tiny_quote_is_refused(quote):
 def test_a_partial_quote_grows_to_the_whole_sentence(quote, sentence):
     """Otherwise it could hide a "not", or cut a number or its unit."""
     passage = Passage("Business", "Shoes sell. We do not expect sales to grow. Net sales were $416 million. The end.")
-    assert find_quote(quote, [passage]) == Quote(sentence, "Business")
+    assert find_quote(quote, [passage])[:2] == (sentence, "Business")
 
 
 def test_a_very_long_quote_is_cut():
@@ -112,12 +116,12 @@ def test_a_very_long_quote_is_cut():
 # --- checking the answer ---
 
 def test_a_good_answer():
-    assert parse_answer(reply(), PASSAGES) == ("It sells shoes.", [Quote(SHOES, "Business")], None)
+    assert bare(parse_answer(reply(), PASSAGES)) == ("It sells shoes.", [(SHOES, "Business")], None)
 
 
 def test_false_quotes_are_dropped_and_repeats_shown_once():
     _answer, quotes, reason = parse_answer(reply(quotes=["We also sell hats to children.", SHOES, SHOES, 5]), PASSAGES)
-    assert quotes == [Quote(SHOES, "Business")]
+    assert [q[:2] for q in quotes] == [(SHOES, "Business")]
     assert reason == PARTLY_LEFT_OUT
 
 
@@ -135,8 +139,8 @@ def test_each_sentence_is_shown_with_its_quote():
 
 def test_only_the_sentence_with_a_wrong_number_is_left_out(caplog):
     text = points((SALES, "Sales were $416 million."), (SALES, "They rose 9%."))
-    assert parse_answer(text, PASSAGES) == ("Sales were $416 million.", [Quote(SALES, "Risk Factors")], PARTLY_LEFT_OUT)
-    assert "('9', '%')" in caplog.text  # so the log says which number it was
+    assert bare(parse_answer(text, PASSAGES)) == ("Sales were $416 million.", [(SALES, "Risk Factors")], PARTLY_LEFT_OUT)
+    assert "['9%']" in caplog.text  # so the log says which number it was
 
 
 def test_a_sentence_whose_quote_is_false_is_left_out():
@@ -159,7 +163,7 @@ def test_an_answer_with_no_real_quote_is_refused():
     ["Sales were $416 million, up 6%.", "Sales rose 6 percent in 2026.", "The 10-K says sales rose.", "Sales rose."],
 )
 def test_numbers_from_the_quotes_are_allowed(answer):
-    assert parse_answer(reply(answer, [SALES]), PASSAGES) == (answer, [Quote(SALES, "Risk Factors")], None)
+    assert bare(parse_answer(reply(answer, [SALES]), PASSAGES)) == (answer, [(SALES, "Risk Factors")], None)
 
 
 @pytest.mark.parametrize(
@@ -173,7 +177,7 @@ def test_numbers_from_the_quotes_are_allowed(answer):
     ],
 )
 def test_an_answer_with_any_other_number_is_left_out_but_its_quotes_stay(answer):
-    assert parse_answer(reply(answer, [SALES]), PASSAGES) == (None, [Quote(SALES, "Risk Factors")], NUMBERS_LEFT_OUT)
+    assert bare(parse_answer(reply(answer, [SALES]), PASSAGES)) == (None, [(SALES, "Risk Factors")], NUMBERS_LEFT_OUT)
 
 
 def test_a_number_from_a_passage_that_isnt_quoted_is_left_out():
@@ -183,10 +187,6 @@ def test_a_number_from_a_passage_that_isnt_quoted_is_left_out():
 
 def test_the_reports_own_year_needs_no_quote():
     assert parse_answer(reply("In 2026 it sold shoes."), PASSAGES, {"2026"})[0] == "In 2026 it sold shoes."
-
-
-def test_figures():
-    assert figures("$1,234.5 Million, 6 percent, 6% and Form 10-K") == {("1,234.5", "million"), ("6", "%")}
 
 
 def test_markup_is_removed_from_the_answer():
@@ -280,9 +280,15 @@ Weighted-average shares, diluted 14,804,137 15,004,697 15,408,095"""
 ROW = "Total net sales $ 478,834 $ 416,161 $ 391,035"
 
 
+def with_headings(text):
+    """All of a section's passages, as best_passages() returns them."""
+    passages = split_passages([Section("8", "Financial Statements", text)])
+    return [with_heading(passages, i) for i in range(len(passages))]
+
+
 def table_answer(answer, quote=ROW, text=TABLE):
     """parse_answer() for a quote from a table."""
-    return parse_answer(reply(answer, [quote]), split_passages([Section("8", "Financial Statements", text)]))
+    return parse_answer(reply(answer, [quote]), with_headings(text))
 
 
 @pytest.mark.parametrize(
@@ -340,7 +346,7 @@ def test_the_browser_gets_the_tables_heading():
     passages = split_passages([Section("8", "Financial Statements", TABLE)])
     result = ask(FakeClient(reply("Net sales were $478.8 billion.", [ROW])), passages)
     assert result["quotes"][0]["table"] == (
-        "in millions, with exceptions; columns: September 26, 2026 September 27, 2025 September 28, 2024"
+        "in millions, shares in thousands, except per-share amounts; columns: September 26, 2026 September 27, 2025 September 28, 2024"
     )
 
 
@@ -356,3 +362,78 @@ def test_a_quote_from_late_in_a_very_long_sentence_is_still_shown():
     text = find_quote("word200 word201 word202 word203", [Passage("Business", long)]).text
     assert text.startswith("\u2026word200 word201")
     assert len(text.split()) == 80
+
+
+@pytest.mark.parametrize(
+    "answer, is_fine",
+    [
+        ("There were 14,804,137 thousand shares.", True),
+        ("There were 14.8 billion shares.", True),
+        ("There were 14,804,137 shares.", False),  # a thousand times too small
+    ],
+)
+def test_share_counts_use_their_own_unit(answer, is_fine):
+    row = "Weighted-average shares, diluted 14,804,137 15,004,697 15,408,095"
+    assert (table_answer(answer, row)[2] is None) == is_fine
+
+
+def test_a_quote_of_two_rows_uses_each_rows_own_unit():
+    quote = ROW + "\n" + "Diluted $ 8.25 $ 7.46 $ 6.08"
+    assert table_answer("Sales were $478.8 billion, or $8.25 a share.", quote)[2] is None
+    assert table_answer("It earned $8.25 million a share.", quote)[2] == NUMBERS_LEFT_OUT
+    assert table_answer("Sales were $478,834.", quote)[2] == NUMBERS_LEFT_OUT
+
+
+def test_a_negative_amount():
+    passages = [Passage("Business", "Net income was -$416 million in 2026.")]
+    quote = passages[0].text
+    for answer in ("Net income was -$416 million.", "It made a loss of $416 million.", "It lost $416 million."):
+        assert parse_answer(reply(answer, [quote]), passages)[2] is None
+    assert parse_answer(reply("Net income was $416 million.", [quote]), passages)[2] == NUMBERS_LEFT_OUT
+
+
+@pytest.mark.parametrize("intro", [76, 77, 78, 120])
+def test_a_clipped_quote_never_splits_a_number_from_its_unit(intro):
+    text = " ".join(["Intro"] * intro) + " Net sales were $416 million."
+    passages = [Passage("Business", text)]
+    assert parse_answer(reply("Net sales were $416.", ["Net sales were $416"]), passages)[2] == NUMBERS_LEFT_OUT
+    answer, quotes, reason = parse_answer(reply("Net sales were $416 million.", ["Net sales were $416"]), passages)
+    assert (answer, reason) == ("Net sales were $416 million.", None)
+    assert "$416 million" in quotes[0].text
+
+
+@pytest.mark.parametrize("answer", ["Revenue was $2026.", "Revenue was $2.026 thousand.", "It has 2026 stores."])
+def test_the_reports_year_is_never_an_amount(answer):
+    assert parse_answer(reply(answer), PASSAGES, {"2026"})[2] == NUMBERS_LEFT_OUT
+
+
+@pytest.mark.parametrize("answer", ["Revenue was $2025.", "Revenue was 2.025 thousand."])
+def test_a_tables_years_are_never_amounts(answer):
+    assert table_answer(answer)[2] == NUMBERS_LEFT_OUT
+
+
+def test_amounts_that_look_like_years():
+    row = "Net income $ 2021 $ 2000 $ 1999"
+    text = "(In millions)\n2026 2025 2024\n" + row
+    assert table_answer("Net income was $2021 million in 2026.", row, text)[2] is None
+    assert table_answer("Net income was $2021.", row, text)[2] == NUMBERS_LEFT_OUT
+
+
+def test_years_above_the_unit():
+    text = "2026 2025\n(In millions)\nNet sales of shoes 200 100"
+    answer, quotes, reason = table_answer("Net sales were 100 million in 2025.", "Net sales of shoes 200 100", text)
+    assert (answer, reason) == ("Net sales were 100 million in 2025.", None)
+    assert quotes[0].heading.columns == "2026 2025"
+
+
+def test_a_short_sentence_ends_the_table():
+    row = "Retail stores open 535 524"
+    text = TABLE + "\nThe table below counts stores.\n2026 2025\n" + row
+    assert table_answer("It had 535 stores.", row, text)[2] is None
+    assert table_answer("It had 535 million stores.", row, text)[2] == NUMBERS_LEFT_OUT
+
+
+def test_a_table_too_long_to_find_its_heading_proves_nothing():
+    rows = "\n".join(f"Other row number {i} 1,111 2,222" for i in range(1_000))
+    text = TABLE.split("Total net")[0] + rows + "\nTotal number sold 478,834 416,161"
+    assert table_answer("It sold 478,834.", "Total number sold 478,834 416,161", text)[2] == NUMBERS_LEFT_OUT
