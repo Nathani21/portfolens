@@ -7,10 +7,12 @@ type AskBoxProps = {
   busy: boolean;
   /** Suggested questions shown as buttons (see suggestionsFor in holdings.ts). */
   suggestions: string[];
+  /** What the box is for. */
+  label?: string;
 };
 
 /** A question box with suggested questions. The parent does the asking. */
-export default function AskBox({ onAsk, busy, suggestions }: AskBoxProps) {
+export default function AskBox({ onAsk, busy, suggestions, label = "Ask about your portfolio" }: AskBoxProps) {
   const [question, setQuestion] = useState("");
 
   function submit(text: string) {
@@ -29,7 +31,7 @@ export default function AskBox({ onAsk, busy, suggestions }: AskBoxProps) {
       }}
     >
       <label htmlFor="question" className="sr-only">
-        Ask about your portfolio
+        {label}
       </label>
       <div className="flex gap-2">
         <input
@@ -37,7 +39,7 @@ export default function AskBox({ onAsk, busy, suggestions }: AskBoxProps) {
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
           maxLength={300}
-          placeholder="Ask about your portfolio…"
+          placeholder={`${label}…`}
           disabled={busy}
           className="flex-1 rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
         />

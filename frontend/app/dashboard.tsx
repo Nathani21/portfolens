@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { A2uiSurface, MarkdownContext } from "@a2ui/react";
 import { renderMarkdown } from "@a2ui/markdown-it";
@@ -236,6 +237,11 @@ export default function Dashboard() {
           </span>
         )}
       </header>
+      <p className="mb-6">
+        <Link href="/reports" className="text-sm text-sky-300 underline hover:text-sky-200">
+          Ask about a company&apos;s annual report
+        </Link>
+      </p>
       {holdings !== undefined && <HoldingsPanel holdings={holdings} onChange={changeHoldings} />}
       {load.kind === "ready" && <AskBox onAsk={ask} busy={asking} suggestions={suggestionsFor(holdings ?? null)} />}
       <OpenRouterConnect hidden={load.kind !== "ready"} />

@@ -1,0 +1,134 @@
+/**
+ * The Reports page's logic: checking what the backend sends, and waiting while
+ * it reads a report. No React and no network, so `node --test` can run it.
+ */
+
+export type Report = {
+  ticker: string;
+  company: string;
+  /** The last day of the year the report covers, such as "2026-09-26". */
+  periodEnd: string;
+  /** The report on the SEC's site, or null if the address isn't one of theirs. */
+  url: string | null;
+};
+
+export type Quote = {
+  text: string;
+  section: string;
+  /** What the quote's table heading says, such as "in millions", if it's a table row. */
+  table: string | null;
+};
+
+export type Answer = {
+  /** What the AI wrote, or null if nothing it wrote passed the checks. */
+  text: string | null;
+  quotes: Quote[];
+  /** Why something is missing, in words for the visitor. */
+  reason: string | null;
+};
+
+/** A reply from our API. `body` is null if it wasn't JSON. */
+export type Reply = { status: number; body: unknown };
+
+export const REPORT_QUESTIONS = [
+  "What are the biggest risks?",
+  "How much revenue did it make?",
+  "What was net income?",
+  "Who are its competitors?",
+  "How many employees does it have?",
+];
+
+// The demo portfolio (DEMO_HOLDINGS in backend/portfolio.py)
+const DEMO_TICKERS = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN"];
+const MAX_SHORTCUTS = 12;
+
+// Same as TICKER_PATTERN in backend/prices.py.
+const TICKER = /^[A-Z][A-Z0-9.\-]{0,9}$/;
+
+/** A ticker from what the visitor typed or the address says, or null if it can't be one. */
+export function cleanTicker(raw: string | null | undefined): string | null {
+  const ticker = (raw ?? "").trim().toUpperCase();
+  return TICKER.test(ticker) ? ticker : null;
+}
+
+/** The address of a company's report page. */
+export function reportHref(ticker: string): string {
+  return `/reports?ticker=${encodeURIComponent(ticker)}`;
+}
+
+/** Companies to offer as buttons: the visitor's own, or the demo's. */
+export function shortcutTickers(holdings: { ticker: string }[] | null | undefined): string[] {
+  const own = (holdings ?? []).map((holding) => holding.ticker);
+  return (own.length > 0 ? own : DEMO_TICKERS).slice(0, MAX_SHORTCUTS);
+}
+
+/** "2026-09-26" -> "26 September 2026". Anything else comes back unchanged. */
+export function formatDate(iso: string): string {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00Z`) : null;
+  if (!date || Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+/** The value as an object whose fields can be looked at safely. */
+function fields(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+/** The text, or null if it's empty or not text. */
+function textOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/** The backend's reply about a report, or null if it isn't one. */
+export function parseReport(body: unknown): Report | null {
+  const { ticker, company, period_end, url } = fields(body);
+  if (typeof ticker !== "string" || typeof company !== "string" || typeof period_end !== "string") return null;
+  const isSec = typeof url === "string" && url.startsWith("https://www.sec.gov/");
+  return { ticker, company, periodEnd: period_end, url: isSec ? url : null };
+}
+
+/** The backend's reply to a question, or null if there's nothing in it to show. */
+export function parseAnswer(body: unknown): Answer | null {
+  const { answer, quotes, reason } = fields(body);
+  const checked = (Array.isArray(quotes) ? quotes : []).flatMap((raw): Quote[] => {
+    const quote = fields(raw);
+    // Some quotes start with the report's own bullet point
+    const text = textOrNull(quote.text)?.replace(/^[\u2022\s]+/, "");
+    return text ? [{ text, section: textOrNull(quote.section) ?? "The report", table: textOrNull(quote.table) }] : [];
+  });
+  const result = { text: textOrNull(answer), quotes: checked, reason: textOrNull(reason) };
+  return result.text || result.reason || checked.length > 0 ? result : null;
+}
+
+/** What to tell the visitor about a reply that isn't a success. */
+export function errorMessage({ status, body }: Reply): string {
+  return textOrNull(fields(body).detail) ?? `The API returned ${status}.`;
+}
+
+type WaitOptions = {
+  /** Resolves after a pause. */
+  pause: () => Promise<void>;
+  /** Called each time the backend says it's still reading. */
+  onWaiting: () => void;
+  isCancelled: () => boolean;
+  tries?: number;
+};
+
+/**
+ * Send a request again while the backend answers 503 ("still reading this
+ * report"), and return the first other reply. After `tries` it returns the 503,
+ * and null if it was cancelled.
+ */
+export async function sendUntilReady(
+  send: () => Promise<Reply>,
+  { pause, onWaiting, isCancelled, tries = 10 }: WaitOptions,
+): Promise<Reply | null> {
+  for (let attempt = 1; ; attempt++) {
+    const reply = await send();
+    if (isCancelled()) return null;
+    if (reply.status !== 503 || attempt >= tries) return reply;
+    onWaiting();
+    await pause();
+    if (isCancelled()) return null;
+  }
+}

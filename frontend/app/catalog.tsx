@@ -12,6 +12,7 @@ import {
   BasicCatalogThemeSchema,
 } from "@a2ui/web_core/catalogs/basic/v1";
 import { createComponentImplementation } from "@a2ui/react";
+import { cleanTicker, reportHref } from "./reports/reports";
 
 // Must match PORTFOLENS_CATALOG_ID in backend/ui_builders.py.
 export const PORTFOLENS_CATALOG_ID =
@@ -247,6 +248,7 @@ export const HoldingRowApi = {
 };
 
 export const HoldingRow = createComponentImplementation(HoldingRowApi, ({ props }) => {
+  const ticker = cleanTicker(props.ticker);
   const raw = Number(props.sharePct);
   const percent = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 100) : 0;
   const changeColor = TREND_CLASSES[props.changeTrend ?? "flat"] ?? TREND_CLASSES.flat;
@@ -255,6 +257,16 @@ export const HoldingRow = createComponentImplementation(HoldingRowApi, ({ props 
       <div className="flex flex-col">
         <span className="font-semibold text-neutral-100">{props.ticker}</span>
         <span className="text-sm text-neutral-400">{props.shares}</span>
+        {ticker && (
+          // A plain link: it works wherever A2UI puts the row, even outside Next.js's router.
+          <a
+            href={reportHref(ticker)}
+            aria-label={`${ticker} annual report`}
+            className="w-fit py-1 text-xs text-sky-300 underline hover:text-sky-200"
+          >
+            Annual report
+          </a>
+        )}
       </div>
       <div className="hidden md:block">
         <SparkLine points={props.points} trend={props.sparkTrend} />
