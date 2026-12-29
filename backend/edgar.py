@@ -40,6 +40,7 @@ DAY = 24 * 60 * 60
 GAP_S = 0.2  # between requests: 5 a second, half of what the SEC allows
 READ_TIMEOUT_S = 15  # for each wait on the network
 DOWNLOAD_TIMEOUT_S = 60  # for one whole file
+FIGURES_TIMEOUT_S = 10  # for all the key figures together: they're an extra, and other reports are waiting
 MAX_BYTES = 25_000_000  # unpacked; the largest banks' reports are around half of this
 _CHUNK = 65_536
 TOO_SLOW = "The SEC's website is too slow right now. Try again later."
@@ -92,16 +93,18 @@ def contact_from_env(value):
     return value if _EMAIL.fullmatch(value) else None
 
 
-def get_bytes(url, headers):
+def get_bytes(url, headers, limit_s=None):
     """Download a file, unpacking gzip. Raises ReportError with a safe message.
 
     READ_TIMEOUT_S restarts with every byte that arrives, so on its own it can't
     stop a slow trickle. A watchdog (like the one in llm.py) cuts the connection
-    after DOWNLOAD_TIMEOUT_S, whatever it's waiting for: headers, chunk sizes or data.
+    after `limit_s` (or DOWNLOAD_TIMEOUT_S), whatever it's waiting for: headers,
+    chunk sizes or data.
     """
+    limit_s = DOWNLOAD_TIMEOUT_S if limit_s is None else limit_s
     parts = urlsplit(url)
     connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    connection = connection_class(parts.hostname, parts.port, timeout=READ_TIMEOUT_S)
+    connection = connection_class(parts.hostname, parts.port, timeout=min(READ_TIMEOUT_S, limit_s))
     expired = threading.Event()
     opened = []  # the socket; connection.sock can become None once the reply starts
 
@@ -114,7 +117,7 @@ def get_bytes(url, headers):
             except OSError:
                 pass  # already closed
 
-    watchdog = threading.Timer(DOWNLOAD_TIMEOUT_S, cut_at_deadline)
+    watchdog = threading.Timer(limit_s, cut_at_deadline)
     watchdog.daemon = True
     watchdog.start()
     response = None
@@ -193,7 +196,7 @@ class Edgar:
     """Finds and reads annual reports. Each one is read in the background and kept for a day."""
 
     def __init__(self, contact, fetch=get_bytes, clock=time.monotonic, sleep=time.sleep):
-        """`fetch(url, headers)` returns bytes; tests pass a fake, and a fake clock and sleep."""
+        """`fetch(url, headers, limit_s)` returns bytes; tests pass a fake, and a fake clock and sleep."""
         self._headers = {"User-Agent": f"Portfolens {contact}"}
         self._fetch = fetch
         self._clock = clock
@@ -258,12 +261,16 @@ class Edgar:
         return Report(company, period_end, filed, url, sections, self._figures(cik, folder, period_end))
 
     def _figures(self, cik, folder, period_end):
-        """The report's key figures. They're an extra, so a problem here never loses the report."""
+        """The report's key figures. They're an extra, so a problem here never loses or holds up the report."""
+        deadline = self._clock() + FIGURES_TIMEOUT_S
 
         def fetch(label):
             """The SEC's data for one label, or None if the company never used it."""
+            left = deadline - self._clock()
+            if left <= 0:
+                raise ReportError(TOO_SLOW)
             try:
-                return self._get(CONCEPT_URL.format(cik=cik, label=label))
+                return self._get(CONCEPT_URL.format(cik=cik, label=label), left)
             except ReportNotFound:
                 return None
 
@@ -291,10 +298,10 @@ class Edgar:
             raise ReportNotFound(f"{ticker} isn't in the SEC's list of companies. Portfolens only has US reports.")
         return companies[ticker]
 
-    def _get(self, url):
-        """Fetch from the SEC, never faster than GAP_S. Only the one worker thread calls this."""
+    def _get(self, url, limit_s=None):
+        """Fetch from the SEC, never faster than GAP_S. `limit_s` is for a shorter wait than usual. Only the one worker thread calls this."""
         wait = self._next_request - self._clock()
         if wait > 0:
             self._sleep(wait)
         self._next_request = self._clock() + GAP_S
-        return self._fetch(url, self._headers)
+        return self._fetch(url, self._headers, limit_s)

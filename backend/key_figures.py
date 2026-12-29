@@ -7,11 +7,11 @@ Pure logic: the caller fetches the data.
 
 import json
 from datetime import date
+from decimal import Decimal
 from typing import NamedTuple
 
 MAX_YEARS = 3  # what an annual report covers
 _YEAR_DAYS = range(350, 381)  # a "year" can be 52 or 53 weeks
-_CLOSE = 0.01  # two versions of one figure this close are the same, rounded differently
 
 
 class YearValue(NamedTuple):
@@ -82,6 +82,12 @@ def _is_full_year(start, end):
 
 
 def _one_value(values):
-    """The most exact of a year's values, or None if they really disagree."""
-    best = max(values, key=lambda value: len(str(value).rstrip("0")))  # 4681507000, not 4682000000
-    return best if all(abs(value - best) <= abs(best) * _CLOSE for value in values) else None
+    """The most exact of a year's values, or None if the others aren't just that one rounded."""
+    # The place of the last digit that isn't 0: 6 for 4682000000, 3 for 4681507000, -2 for 4.91
+    exact = [(Decimal(str(value)).normalize(), value) for value in values]
+    best, answer = min(exact, key=lambda pair: pair[0].as_tuple().exponent)
+    for number, _value in exact:
+        half_a_digit = Decimal(5).scaleb(number.as_tuple().exponent - 1)
+        if number != best and abs(number - best) > half_a_digit:
+            return None
+    return answer

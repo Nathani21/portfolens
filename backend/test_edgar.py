@@ -57,12 +57,16 @@ class FakeSec:
         self.error = None
         self.page = PAGE
         self.concepts = {}  # label -> the SEC's data for it
+        self.limits = []  # how long each of these was allowed to take
+        self.slow = lambda: None  # called for each, to move a fake clock
         self.concept_calls = []  # kept apart from `calls`, which are for the report itself
 
-    def __call__(self, url, headers):
+    def __call__(self, url, headers, limit_s=None):
         """The bytes for `url`."""
         if "/companyconcept/" in url:
             self.concept_calls.append(url)
+            self.limits.append(limit_s)
+            self.slow()
             concept = self.concepts.get(url.rsplit("/", 1)[1].removesuffix(".json"))
             if isinstance(concept, Exception):
                 raise concept
@@ -146,12 +150,12 @@ def test_no_report_to_show(ticker, forms, message):
 class TwoCompanies(FakeSec):
     """A company whose ticker moved to a new SEC number, 320193; its old number is 111."""
 
-    def __call__(self, url, headers):
+    def __call__(self, url, headers, limit_s=None):
         """The old number has a 10-K; the new one has `self.forms`."""
         if url == FILINGS_URL.format(cik=111):
             self.calls.append((url, headers))
             return json.dumps(filings("10-K")).encode()
-        return super().__call__(url, headers)
+        return super().__call__(url, headers, limit_s)
 
 
 @pytest.mark.parametrize("forms, cik", [(("8-K",), 111), (("10-K",), 320193)])
@@ -208,7 +212,7 @@ def test_a_failure_can_be_tried_again():
 
 def test_an_unexpected_reply_is_a_clear_error(caplog):
     with pytest.raises(ReportError, match="couldn't read this company's report"):
-        client(lambda url, headers: b"<html>not json</html>").report("AAPL")
+        client(lambda url, headers, limit_s: b"<html>not json</html>").report("AAPL")
     assert "AAPL" in caplog.text
 
 
@@ -428,3 +432,37 @@ def test_a_failed_request_for_figures_stops_asking():
     sec.concepts["Revenues"] = ReportError("Too slow.")
     client(sec).report("AAPL")
     assert len(sec.concept_calls) == 1
+
+
+def test_slow_figures_never_hold_up_the_report():
+    """Each reply is within its limit, but together they'd take too long."""
+    sec, now = FakeSec(), [100.0]
+
+    def four_seconds():
+        """Move the fake clock, as a slow reply would."""
+        now[0] += 4
+
+    sec.slow = four_seconds
+    report = client(sec, clock=lambda: now[0]).report("AAPL")
+    assert report.figures == ()
+    assert len(report.sections) == 3
+    # Each request only gets the time that's left, so none can run past the deadline
+    assert sec.limits == pytest.approx([10, 6, 2])
+
+
+def test_get_bytes_keeps_to_a_shorter_limit(monkeypatch):
+    limits = []
+
+    class Watchdog(threading.Timer):
+        """Records how long it was set for."""
+
+        def __init__(self, seconds, action):
+            """Note the time, then work as usual."""
+            limits.append(seconds)
+            super().__init__(seconds, action)
+
+    monkeypatch.setattr(edgar.threading, "Timer", Watchdog)
+    for limit in (2, None):
+        with pytest.raises(ReportError):
+            get_bytes("http://127.0.0.1:9/", {}, limit)
+    assert limits == [2, edgar.DOWNLOAD_TIMEOUT_S]

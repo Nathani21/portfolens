@@ -34,7 +34,9 @@ def test_reads_every_year_in_the_report_newest_first():
 def test_never_mixes_in_an_older_report():
     """The year to January 2024 was 11.93 before the share split, and 1.19 after it."""
     facts = [fact(YEARS[2], 11.93, OLD), fact(YEARS[2], 1.19), fact(YEARS[1], 2.94), fact(YEARS[0], 4.90)]
-    assert values(*facts) == [(END, 4.90), ("2025-01-26", 2.94), ("2024-01-28", 1.19)]
+    ends, amounts = zip(*values(*facts), strict=True)
+    assert ends == (END, "2025-01-26", "2024-01-28")
+    assert amounts == pytest.approx((4.90, 2.94, 1.19))
 
 
 def test_ignores_quarters_and_balances():
@@ -62,10 +64,21 @@ def test_another_unit_is_ignored():
 )
 def test_the_most_exact_of_two_values_wins(pair, expected):
     assert values(*(fact(YEARS[0], value) for value in pair)) == [(END, expected)]
+    assert values(*(fact(YEARS[0], value) for value in reversed(pair))) == [(END, expected)]
 
 
-def test_values_that_disagree_are_left_out():
-    assert values(fact(YEARS[0], 215), fact(YEARS[0], 300)) == []
+@pytest.mark.parametrize(
+    "pair",
+    [
+        (215, 300),
+        (4.91, 4.92),  # close, but neither is the other one rounded
+        (4_682_000_000, 4_681_400_000),  # rounds to 4,681 million
+    ],
+)
+def test_values_that_disagree_are_left_out(pair):
+    """In either order, so the answer never depends on which comes first."""
+    assert values(*(fact(YEARS[0], value) for value in pair)) == []
+    assert values(*(fact(YEARS[0], value) for value in reversed(pair))) == []
 
 
 def figures(**concepts):
@@ -89,7 +102,7 @@ def test_the_three_figures():
     assert [(f.name, f.unit, f.years[0].value) for f in found] == [
         ("Revenue", "USD", 215),
         ("Net income", "USD", -120),
-        ("Diluted earnings per share", "USD/shares", 4.90),
+        ("Diluted earnings per share", "USD/shares", pytest.approx(4.90)),
     ]
     assert len(asked) == 3  # no more requests than needed
 
