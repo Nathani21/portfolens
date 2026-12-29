@@ -37,7 +37,7 @@ Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
 
 ## Company reports
 
-`GET /reports/AAPL` finds a US company's latest annual report (10-K) and splits it into its sections, such as Risk Factors. There's no page for reports yet.
+`GET /reports/AAPL` finds a US company's latest annual report (10-K) and splits it into its sections, such as Risk Factors. The Reports page (`/reports?ticker=AAPL`) lets visitors ask questions about it, and each holding on the dashboard links to its own.
 
 `POST /reports/AAPL/ask` with `{"question": "What are the biggest risks?"}` answers a question from that report. Portfolens finds the best-matching passages by keyword and sends only those to the AI, then checks what comes back:
 
@@ -89,4 +89,4 @@ The live site uses `a2ui`.
 
 **Visitors' own OpenRouter accounts:** set `FRONTEND_URL` (the site's address, e.g. `http://localhost:3000`) on the backend and a **Connect OpenRouter** button appears under the question box. Once connected, a visitor's questions use their own free allowance instead of the site's, and only free models, so it never spends their credits. The key Portfolens asks for has a $1 limit and expires after 30 days. It's kept in a cookie that page scripts can't read, and is never stored on the server or logged. Leave `FRONTEND_URL` empty to switch this off.
 
-**Privacy:** Portfolens stores nothing: your holdings stay in your browser and are sent with each request. When you ask a question, the AI provider receives the question plus each holding's ticker. With demo prices it also gets each holding's share of the portfolio and today's change; with live prices it gets no figures at all, because price licences don't allow passing them on. It never receives your share counts, purchase prices or dollar amounts. Free AI tiers may log prompts or use them to improve their models, so leave out anything you'd rather keep private.
+**Privacy:** Portfolens stores nothing. On the Reports page, the AI provider receives your question, the company's name and passages from its public report, but none of your holdings. On the dashboard: your holdings stay in your browser and are sent with each request. When you ask a question there, the AI provider receives the question plus each holding's ticker. With demo prices it also gets each holding's share of the portfolio and today's change; with live prices it gets no figures at all, because price licences don't allow passing them on. It never receives your share counts, purchase prices or dollar amounts. Free AI tiers may log prompts or use them to improve their models, so leave out anything you'd rather keep private.
