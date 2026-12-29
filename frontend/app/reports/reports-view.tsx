@@ -12,13 +12,16 @@ import {
   canRetry,
   cleanTicker,
   errorMessage,
+  figureYears,
   formatDate,
+  formatFigure,
   parseAnswer,
   parseReport,
   reportHref,
   sendUntilReady,
   shortcutTickers,
   type Answer,
+  type KeyFigure,
   type Reply,
   type Report,
 } from "./reports";
@@ -208,8 +211,56 @@ function CompanyReport({ ticker }: { ticker: string }) {
           </>
         )}
       </p>
+      {report.figures.length > 0 && <KeyFigures figures={report.figures} />}
       <Questions ticker={ticker} />
     </section>
+  );
+}
+
+/** The company's main figures for each year in the report. They come from the SEC, not from the AI. */
+function KeyFigures({ figures }: { figures: KeyFigure[] }) {
+  const years = figureYears(figures);
+  return (
+    <div className="mb-6 max-w-4xl">
+      {/* Scrolls sideways on its own if a phone is too narrow, instead of the whole page */}
+      <div className="overflow-x-auto rounded-2xl border border-neutral-800 bg-neutral-900">
+        <table className="w-full text-sm">
+          <caption className="sr-only">Key figures by year</caption>
+          <thead>
+            <tr className="border-b border-neutral-800 text-neutral-400">
+              <th scope="col" className="px-3 py-3 text-left font-medium sm:px-4">
+                Year ended
+              </th>
+              {years.map((year) => (
+                <th key={year} scope="col" className="whitespace-nowrap px-2 py-3 text-right font-medium sm:px-4">
+                  {formatDate(year, "month")}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {figures.map((figure) => (
+              <tr key={figure.name} className="border-b border-neutral-800 last:border-b-0">
+                <th scope="row" className="px-3 py-3 text-left font-medium text-neutral-300 sm:px-4">
+                  {figure.name}
+                </th>
+                {years.map((year) => {
+                  const value = figure.years.find((item) => item.periodEnd === year)?.value;
+                  return (
+                    <td key={year} className="whitespace-nowrap px-2 py-3 text-right font-mono text-neutral-100 sm:px-4">
+                      {value === undefined ? "–" : formatFigure(value, figure.unit)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-xs text-neutral-400">
+        Straight from the company&apos;s filing with the SEC, with no AI. T, B and M are trillions, billions and millions.
+      </p>
+    </div>
   );
 }
 

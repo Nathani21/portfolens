@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import main
 from edgar import Company, Report, ReportError, ReportNotFound, ReportNotReady
 from filings import Section
+from key_figures import KeyFigure, YearValue
 from llm import LLMError
 from openrouter_auth import Login, challenge_for
 from prices import FakePrices, PriceError, PriceService
@@ -652,3 +653,20 @@ def test_ask_report_with_the_visitors_own_key(qa, monkeypatch):
 def test_ask_report_is_off_without_a_contact_email(client, monkeypatch):
     monkeypatch.setattr(main, "reports", None)
     assert ask_aapl(client).status_code == 404
+
+
+def test_report_lists_its_key_figures(client, monkeypatch):
+    fake = FakeReports()
+    figure = KeyFigure("Revenue", "USD", (YearValue("2026-09-26", 478_834_000_000), YearValue("2025-09-27", 416_161_000_000)))
+    monkeypatch.setattr(fake, "report", lambda ticker, wait_s: REPORT._replace(figures=(figure,)))
+    monkeypatch.setattr(main, "reports", fake)
+    assert client.get("/reports/AAPL").json()["figures"] == [
+        {
+            "name": "Revenue",
+            "unit": "USD",
+            "years": [
+                {"period_end": "2026-09-26", "value": 478_834_000_000},
+                {"period_end": "2025-09-27", "value": 416_161_000_000},
+            ],
+        }
+    ]

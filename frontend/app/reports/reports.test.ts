@@ -4,12 +4,15 @@ import {
   canRetry,
   cleanTicker,
   errorMessage,
+  figureYears,
   formatDate,
+  formatFigure,
   parseAnswer,
   parseReport,
   reportHref,
   sendUntilReady,
   shortcutTickers,
+  type KeyFigure,
   type Reply,
 } from "./reports.ts";
 
@@ -50,6 +53,7 @@ describe("shortcutTickers", () => {
 describe("formatDate", () => {
   it("writes the date out, whatever the visitor's time zone", () => {
     assert.equal(formatDate("2026-09-26"), "26 September 2026");
+    assert.equal(formatDate("2026-09-01", "month"), "Sep 2026");
   });
   it("leaves anything else alone", () => {
     for (const text of ["", "soon", "2026-13-45", "2026-02-30", "2026-04-31"]) assert.equal(formatDate(text), text);
@@ -63,7 +67,20 @@ describe("parseReport", () => {
       company: "Apple Inc.",
       periodEnd: "2026-09-26",
       url: REPORT.url,
+      figures: [],
     });
+  });
+  it("reads the key figures and leaves out broken ones", () => {
+    const year = { period_end: "2026-09-26", value: 5 };
+    const figures = [
+      { name: "Revenue", unit: "USD", years: [year, null, { period_end: 5, value: 5 }, { ...year, value: "5" }] },
+      { name: "Revenue", unit: "EUR", years: [year] },
+      { name: "Net income", unit: "USD", years: [] },
+      null,
+    ];
+    assert.deepEqual(parseReport({ ...REPORT, figures })?.figures, [
+      { name: "Revenue", unit: "USD", years: [{ periodEnd: "2026-09-26", value: 5 }] },
+    ]);
   });
   it("only links to the SEC", () => {
     for (const url of ["javascript:alert(1)", "https://www.sec.gov.example.com/", undefined]) {
@@ -72,6 +89,35 @@ describe("parseReport", () => {
   });
   it("refuses anything else", () => {
     for (const body of [null, "text", [], {}, { ...REPORT, company: 5 }]) assert.equal(parseReport(body), null);
+  });
+});
+
+describe("formatFigure", () => {
+  const cases: [number, KeyFigure["unit"], string][] = [
+    [478_834_000_000, "USD", "$478.8B"],
+    [1_250_000_000_000, "USD", "$1.3T"],
+    [999_960_000, "USD", "$1.0B"],
+    [45_600_000, "USD", "$45.6M"],
+    [123_456, "USD", "$123,456"],
+    [-2_300_000_000, "USD", "-$2.3B"],
+    [0, "USD", "$0"],
+    [8.98, "USD/shares", "$8.98"],
+    [-0.5, "USD/shares", "-$0.50"],
+  ];
+  for (const [value, unit, expected] of cases) {
+    it(`${value} ${unit}`, () => assert.equal(formatFigure(value, unit), expected));
+  }
+});
+
+describe("figureYears", () => {
+  it("lists every year once, newest first", () => {
+    const years = (...ends: string[]) => ends.map((periodEnd) => ({ periodEnd, value: 1 }));
+    const figures: KeyFigure[] = [
+      { name: "a", unit: "USD", years: years("2026-01-25", "2024-01-28") },
+      { name: "b", unit: "USD", years: years("2026-01-25", "2025-01-26") },
+    ];
+    assert.deepEqual(figureYears(figures), ["2026-01-25", "2025-01-26", "2024-01-28"]);
+    assert.deepEqual(figureYears([]), []);
   });
 });
 

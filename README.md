@@ -47,6 +47,8 @@ Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
 
 The answer's wording is still the AI's, so it can be wrong; for example, it could say "rose" where the report says "fell". Trust the quotes, not the sentence.
 
+**Key figures:** above the question box, the page shows revenue, net income and earnings per share for each year in the report (usually three). They're the values the company labelled for the SEC, with no AI involved. Only the latest report is used, because older ones can be from before a share split or a correction. A figure is left out if the company didn't label it in a way Portfolens knows, and "Revenue from customers" can be less than total revenue.
+
 More about reports:
 
 - **Source:** EDGAR, the US Securities and Exchange Commission's public database. It's free and needs no key.

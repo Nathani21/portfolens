@@ -56,9 +56,23 @@ class FakeSec:
         self.hold = None
         self.error = None
         self.page = PAGE
+        self.concepts = {}  # label -> the SEC's data for it
+        self.limits = []  # how long each of these was allowed to take
+        self.slow = lambda: None  # called for each, to move a fake clock
+        self.concept_calls = []  # kept apart from `calls`, which are for the report itself
 
-    def __call__(self, url, headers):
+    def __call__(self, url, headers, limit_s=None):
         """The bytes for `url`."""
+        if "/companyconcept/" in url:
+            self.concept_calls.append(url)
+            self.limits.append(limit_s)
+            self.slow()
+            concept = self.concepts.get(url.rsplit("/", 1)[1].removesuffix(".json"))
+            if isinstance(concept, Exception):
+                raise concept
+            if concept is None:
+                raise ReportNotFound("The SEC doesn't have that file.")
+            return json.dumps(concept).encode()
         self.calls.append((url, headers))
         if self.error:
             raise self.error
@@ -112,8 +126,11 @@ def test_never_faster_than_the_gap():
         waits.append(seconds)
         now[0] += seconds
 
-    Edgar("me@example.com", FakeSec(), clock=lambda: now[0], sleep=sleep).report("AAPL")
-    assert waits == [pytest.approx(edgar.GAP_S)] * 2  # before the second and third requests
+    sec = FakeSec()
+    Edgar("me@example.com", sec, clock=lambda: now[0], sleep=sleep).report("AAPL")
+    requests = len(sec.calls) + len(sec.concept_calls)
+    assert requests > 3
+    assert waits == [pytest.approx(edgar.GAP_S)] * (requests - 1)  # before every request but the first
 
 
 @pytest.mark.parametrize(
@@ -133,12 +150,12 @@ def test_no_report_to_show(ticker, forms, message):
 class TwoCompanies(FakeSec):
     """A company whose ticker moved to a new SEC number, 320193; its old number is 111."""
 
-    def __call__(self, url, headers):
+    def __call__(self, url, headers, limit_s=None):
         """The old number has a 10-K; the new one has `self.forms`."""
         if url == FILINGS_URL.format(cik=111):
             self.calls.append((url, headers))
             return json.dumps(filings("10-K")).encode()
-        return super().__call__(url, headers)
+        return super().__call__(url, headers, limit_s)
 
 
 @pytest.mark.parametrize("forms, cik", [(("8-K",), 111), (("10-K",), 320193)])
@@ -195,7 +212,7 @@ def test_a_failure_can_be_tried_again():
 
 def test_an_unexpected_reply_is_a_clear_error(caplog):
     with pytest.raises(ReportError, match="couldn't read this company's report"):
-        client(lambda url, headers: b"<html>not json</html>").report("AAPL")
+        client(lambda url, headers, limit_s: b"<html>not json</html>").report("AAPL")
     assert "AAPL" in caplog.text
 
 
@@ -381,3 +398,71 @@ def test_get_bytes_when_the_site_is_unreachable(monkeypatch):
 
 def test_every_sec_address_is_https():
     assert all(url.startswith("https://") for url in (TICKERS_URL, FILINGS_URL, DOCUMENT_URL))
+
+
+# --- key figures ---
+
+NET_INCOME = {
+    "units": {
+        "USD": [{"start": "2025-09-28", "end": "2026-09-26", "val": 100, "accn": "0000320193-26-000001", "form": "10-K"}]
+    }
+}
+
+
+def test_the_reports_key_figures_come_with_it():
+    sec = FakeSec()
+    sec.concepts["NetIncomeLoss"] = NET_INCOME
+    report = client(sec).report("AAPL")
+    assert [(figure.name, figure.years) for figure in report.figures] == [("Net income", (("2026-09-26", 100),))]
+    assert "https://data.sec.gov/api/xbrl/companyconcept/CIK0000320193/us-gaap/NetIncomeLoss.json" in sec.concept_calls
+
+
+@pytest.mark.parametrize("problem", [ReportError("Too slow."), {"odd": "reply"}, RuntimeError("a bug")])
+def test_a_problem_with_the_figures_never_loses_the_report(problem):
+    sec = FakeSec()
+    sec.concepts["Revenues"] = problem
+    report = client(sec).report("AAPL")
+    assert report.figures == ()
+    assert len(report.sections) == 3
+
+
+def test_a_failed_request_for_figures_stops_asking():
+    """Otherwise a slow SEC would hold up every other report for minutes."""
+    sec = FakeSec()
+    sec.concepts["Revenues"] = ReportError("Too slow.")
+    client(sec).report("AAPL")
+    assert len(sec.concept_calls) == 1
+
+
+def test_slow_figures_never_hold_up_the_report():
+    """Each reply is within its limit, but together they'd take too long."""
+    sec, now = FakeSec(), [100.0]
+
+    def four_seconds():
+        """Move the fake clock, as a slow reply would."""
+        now[0] += 4
+
+    sec.slow = four_seconds
+    report = client(sec, clock=lambda: now[0]).report("AAPL")
+    assert report.figures == ()
+    assert len(report.sections) == 3
+    # Each request only gets the time that's left, so none can run past the deadline
+    assert sec.limits == pytest.approx([10, 6, 2])
+
+
+def test_get_bytes_keeps_to_a_shorter_limit(monkeypatch):
+    limits = []
+
+    class Watchdog(threading.Timer):
+        """Records how long it was set for."""
+
+        def __init__(self, seconds, action):
+            """Note the time, then work as usual."""
+            limits.append(seconds)
+            super().__init__(seconds, action)
+
+    monkeypatch.setattr(edgar.threading, "Timer", Watchdog)
+    for limit in (2, None):
+        with pytest.raises(ReportError):
+            get_bytes("http://127.0.0.1:9/", {}, limit)
+    assert limits == [2, edgar.DOWNLOAD_TIMEOUT_S]
