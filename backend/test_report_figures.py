@@ -114,6 +114,16 @@ BOTH_NEGATIVE = "Net loss was $(416) million and revenue was $(300) million."
         ("Net loss was $5 million in 2026 and $4 million in 2025.", "The net loss was $4 million in 2025.", True),
         ("Net income (loss) 28,844 33,680", "Net income was 28,844.", True),
         ("Net income (loss) (28,844) 33,680", "Net income was 28,844.", False),
+        ("Net income (loss) 28,844 33,680", "Net loss was 28,844.", False),
+        ("Net income (loss) (28,844) 33,680", "Net loss was 28,844.", True),
+        ("Other income (expense), net 321", "It had a loss of 321.", False),
+        ("Income or loss before tax 50", "The loss was 50.", False),
+        ("Income before provision for taxes 50", "The loss before taxes was 50.", False),
+        ("Income before provision for taxes 50", "Income before taxes was 50.", True),
+        ("Provision for income taxes (50)", "It paid 50 in taxes.", True),
+        ("Loss (income) before tax 50", "The loss was 50.", True),
+        ("Net loss on sales of assets (50)", "Net loss on sales of assets was 50.", True),
+        ("Net loss from the sale of assets (50)", "The net loss from the assets was 50.", True),
         ("Provision for credit losses 14,212", "It set aside 14,212 for loans.", True),
         ("Interest expense (1,234)", "Interest expense was 1,234.", True),
         ("Dividends 15,421", "It paid 15,421 in dividends.", True),
@@ -147,3 +157,31 @@ def test_dollars_are_not_shares_or_euros(answer, expected):
 def test_in_a_table_a_bracketed_number_is_an_amount():
     assert [f.kind for f in read_figures("Other expense (2026)", in_table=True)] == ["amount"]
     assert [f.kind for f in read_figures("Other expense (fiscal 2026)", in_table=True)] == ["year"]
+
+
+def test_only_a_plain_number_can_stand_for_a_year():
+    assert not supports("Total shareholder return was 2001%.", "In 2001 shareholders earned a return.")
+    assert not supports("It paid $2001.", "In 2001 it paid.")
+    assert supports("It opened in 2001.", "In 2001 it opened.")
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "Net income",
+        "Net income (loss)",
+        "Operating income (loss)",
+        "Income before income taxes",
+        "Income (loss) before provision for income taxes",
+        "Income before interest and tax expense",
+        "Net income after dividends on preferred stock",
+        "Net income less dividends paid",
+        "Income tax benefit",
+        "Net revenue after provision for credit losses",
+        "Total revenue, net of interest expense",
+        "Net cash provided by (used in) operating activities",
+    ],
+)
+def test_no_kind_of_income_can_be_called_a_loss(row):
+    assert supports(f"{row} 50 40", "It was 50.")
+    assert not supports(f"{row} 50 40", "It made a net loss of 50.")

@@ -187,9 +187,43 @@ def test_describe_says_only_what_the_heading_does(line, words):
     [("Net sales $ 5 6", "$"), ("Weighted-average shares, diluted 5 6", "shares"), ("Other income 5 6", ""), ("Total", "")],
 )
 def test_what_a_row_counts(line, expected):
-    assert measure_of_row(line) == expected
+    assert measure_of_row(line, TableHeading()) == expected
 
 
 def test_a_bracketed_amount_that_looks_like_a_year():
     assert is_row("Other expense (2026)")
     assert not is_row("Other expense (fiscal 2026)")
+
+
+@pytest.mark.parametrize(
+    "row, expected",
+    [
+        ("Net sales 416 400", "million"),
+        ("Loans 416 400", "million"),
+        ("Other items $ 416 $ 400", "million"),
+        ("Debt-to-equity ratios 2.1 2.0", None),
+        ("Net interest margin 2.1 2.0", None),
+        ("Leverage 2.1 2.0", None),
+    ],
+)
+def test_in_millions_except_ratios(row, expected):
+    assert scale("(In millions, except ratios)", row) == expected
+
+
+@pytest.mark.parametrize(
+    "heading, currency",
+    [
+        ("(In millions of U.S. dollars)", "$"),
+        ("(millions of dollars)", "$"),
+        ("($ in millions)", "$"),
+        ("(in dollars)", "$"),
+        ("(In millions of euros)", "\u20ac"),
+        ("(In millions of Canadian dollars)", ""),
+        ("(In millions)", ""),
+    ],
+)
+def test_a_row_takes_its_currency_from_the_heading(heading, currency):
+    heading = next_heading(TableHeading(), heading)
+    assert measure_of_row("Net sales 416 400", heading) == currency
+    assert measure_of_row("Weighted-average shares outstanding 416 400", heading) == "shares"
+    assert measure_of_row("Number of employees 416 400", heading) == ""

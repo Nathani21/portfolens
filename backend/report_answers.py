@@ -163,7 +163,7 @@ def make_quote(passage, start, end):
             evidence |= Evidence(years=frozenset(_YEAR.findall(piece)))
             evidence |= evidence_from([figure for figure in read_figures(piece) if figure.kind == "day"])
         elif is_row(line):
-            scale, measure = scale_of_row(line, heading), measure_of_row(line)
+            scale, measure = scale_of_row(line, heading), measure_of_row(line, heading)
             table = table if any(table) else heading
             # A row's years and dates are in its table's heading
             evidence |= Evidence(years=frozenset(_YEAR.findall(heading.columns)))

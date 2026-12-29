@@ -8,7 +8,7 @@ Pure logic.
 import re
 from typing import NamedTuple
 
-from report_figures import clip, read_figures
+from report_figures import clip, currency_named, read_figures
 
 PROSE_WORDS = 25  # a line this long is a paragraph, whatever it ends with
 
@@ -26,7 +26,8 @@ _SHARE_SCALE = re.compile(r"\bshares?\b[^.;()]{0,60}?\bin (thousand|million|bill
 _SHARE_COUNT = re.compile(r"\bshares\b(?=.*\b(?:used|outstanding|issued|diluted|basic)\b)|\b(?:number of|average).*\bshares\b", re.IGNORECASE)
 _ANY_SCALE = re.compile(r"\bin (thousand|million|billion)s\b", re.IGNORECASE)
 _SHARE_LABEL = re.compile(r"\W*(?:basic|diluted|(?:assuming|effect of) dilution|basic and diluted)\b", re.IGNORECASE)
-_NOT_MONEY = re.compile(r"\bratio\b|\bnumber of\b|\bemployees\b|\bpercent", re.IGNORECASE)
+_NOT_MONEY = re.compile(r"\bratios?\b|\bnumber of\b|\bemployees\b|\bpercent", re.IGNORECASE)
+_RATE = re.compile(r"\b(?:margins?|rates?|yields?|returns?)\b", re.IGNORECASE)
 _INTRODUCES = re.compile(r"\b(?:following|below|is|are|was|were|shows?|presents?|summari[sz]es)\b", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.!?][\"'\u201d\u2019)]*(?:\s*\(\d+\))?$")
 _YEAR = re.compile(r"\b(?:19|20)\d\d\b")
@@ -44,7 +45,8 @@ _COLUMN_WORDS = frozenset(
 )
 _MONEY_WORD = re.compile(
     r"\b(?:income|sales|revenues?|costs?|expenses?|cash|assets|liabilities|equity|debt|earnings|tax(?:es)?|profits?|loss(?:es)?"
-    r"|dividends?|shares?|margin|interest|capital)\b",
+    r"|dividends?|shares?|margin|interest|capital|loans|deposits|securities|provision|fees|compensation|investments?|receivables?"
+    r"|inventor(?:y|ies)|payables?|borrowings|goodwill)\b",
     re.IGNORECASE,
 )
 
@@ -60,6 +62,7 @@ class TableHeading(NamedTuple):
     group_has_rows: bool = False
     has_rows: bool = False  # whether rows have started, so the next heading is another table's
     is_unsure: bool = False  # a new block of columns began without saying its unit
+    currency: str = ""  # "$" for "(in millions of dollars)"
 
 
 def is_prose(line):
@@ -95,6 +98,7 @@ def next_heading(heading, line):
             shares,
             _exceptions(line),
             is_unsure=heading.is_unsure and not main,
+            currency=currency_named(line),
             # The years can come just before the unit. If rows came first, they're the last table's
             columns="" if heading.has_rows else heading.columns,
         )
@@ -185,18 +189,27 @@ def scale_of_row(line, heading):
         return shares if heading.share_scale == heading.scale else None
     if heading.scale and _NOT_MONEY.search(label):
         return None
+    if heading.exceptions == "some rows" and not has_currency and (_RATE.search(label) or not _MONEY_WORD.search(label)):
+        return None  # "in millions, except ratios": this could be one of them
     if not heading.scale and has_currency and len(plain) > 1:
         return None  # columns of money, and we never saw the unit
     return main
 
 
-def measure_of_row(line):
-    """What a row's figures count: "$" if any has a dollar sign (often only the first does), "shares", or ""."""
+def measure_of_row(line, heading):
+    """What a row's figures count: a currency such as "$", "shares", or "" if it isn't clear."""
     amounts = [figure for figure in read_figures(line, in_table=True) if figure.kind == "amount" and figure.unit != "%"]
+    if not amounts:
+        return ""
     currency = next((figure.measure for figure in amounts if figure.has_currency), "")
-    if currency or not amounts:
-        return currency
-    return "shares" if _SHARE_COUNT.search(line[: amounts[0].start]) else ""
+    if currency:
+        return currency  # often only a row's first figure has the sign
+    label = line[: amounts[0].start]
+    if _SHARE_COUNT.search(label) or (_SHARE_LABEL.match(label) and _SHARE_COUNT.search(heading.group)):
+        return "shares"
+    if _NOT_MONEY.search(label) or _SHARES.search(_PER_SHARE.sub("", label)):
+        return ""
+    return heading.currency
 
 
 def describe(heading, start=""):

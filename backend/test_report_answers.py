@@ -478,3 +478,22 @@ WORKERS = "The number of regular employees was 58 thousand, 61 thousand, and 62 
 )
 def test_real_answers_still_pass(above, row, answer):
     assert table_answer(answer, row, above + row)[::2] == (answer, None)
+
+
+@pytest.mark.parametrize(
+    "answer, is_fine",
+    [
+        ("Net sales were $416 million.", True),
+        ("Net sales were 416 million dollars.", True),
+        ("Net sales were \u20ac416 million.", False),
+        ("There were 416 million shares.", False),
+    ],
+)
+def test_the_headings_currency_counts(answer, is_fine):
+    row = "Net sales of shoes 416 400"
+    assert (table_answer(answer, row, "(In millions of U.S. dollars)\n" + row)[2] is None) == is_fine
+
+
+def test_exxons_profit_is_never_a_loss():
+    row = "Net income (loss) attributable to ExxonMobil 28,844 33,680 36,010"
+    assert table_answer("Net loss was 28,844 million dollars in 2025.", row, EXXON + row)[2] == NUMBERS_LEFT_OUT

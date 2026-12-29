@@ -50,6 +50,13 @@ _COUNTED = re.compile(
     re.IGNORECASE,
 )
 
+# "Net income (loss)" and "gain or loss" name both possibilities, so they say nothing about the sign
+_BOTH_WAYS = re.compile(
+    r"\(\s*(?:loss(?:es)?|expenses?|decrease|deficit|used(?: in)?|outflows?)\s*\)"
+    r"|\b(?:gains?|profits?|income|earnings)\s*(?:and|or|/)\s*\(?loss(?:es)?\b\)?",
+    re.IGNORECASE,
+)
+_OTHER_NAME = re.compile(r"\(\s*(?:income|gains?|profits?|earnings|benefit|increase)\s*\)", re.IGNORECASE)  # "Loss (income)"
 # Words that give the amount near them a minus. "Net loss was $416 million" says -416 million...
 _LOSS = re.compile(
     r"(?<![(/])(?<!\bor )(?<!\band )(?<!credit )(?<!loan )\bloss\b(?!\s*(?:\)|/|or\b|reserves?|ratio|allowance|contingenc|provision))"
@@ -59,9 +66,11 @@ _LOSS = re.compile(
 # ...but reports write "Cash used" and "Interest expense" both with a minus and without, so these allow either
 _OUTGOING = re.compile(
     r"\b(?:loss(?:es)?|used|outflows?|paid|payments?|spent|repurchase\w*|purchases?|dividends?|expenses?|costs?|charges?"
-    r"|provision|tax(?:es)?|decreas\w*|declin\w*|fell|fall\w*|down|drop\w*|reduc\w*|lower\w*|shr[aiu]nk)\b",
+    r"|provision|tax(?:es)?(?! benefit)|decreas\w*|declin\w*|fell|fall\w*|down|drop\w*|reduc\w*|lower\w*|shr[aiu]nk)\b",
     re.IGNORECASE,
 )
+# "Income before taxes" is not money going out
+_BEFORE_COSTS = re.compile(r"\b(?:before|after|excluding|net of|less)\b[^,;.\d]*", re.IGNORECASE)
 _LOSS_AFTER = re.compile(r"\s*(?:dollars?\s+)?(?:(?:net|operating)\s+)?(?:loss|deficit)\b", re.IGNORECASE)
 _OUTGOING_AFTER = re.compile(
     r"\s*(?:dollars?\s+)?(?:in\s+)?(?:losses|decrease|decline|drop|outflow|lower|less|expense|charge|payment)\b", re.IGNORECASE
@@ -69,7 +78,8 @@ _OUTGOING_AFTER = re.compile(
 # Where another statement begins, so that a loss before it says nothing about an amount after it
 _NEW_CLAUSE = re.compile(
     r"[.;!?]\s|\b(?:while|but|although|whereas|and)\s+(?=[a-z(])"
-    r"|(?<!\bin )(?<!\bof )(?<!\bnet )\b(?:net )?(?:income|sales|revenues?|profits?|earnings|assets)\b",
+    # but not in "a loss on sales" or "a loss from the assets"
+    r"|(?<!\bin )(?<!\bof )(?<!\bon )(?<!\bfor )(?<!\bfrom )(?<!\bthe )(?<!\bnet )\b(?:net )?(?:income|sales|revenues?|profits?|earnings|assets)\b",
     re.IGNORECASE,
 )
 # "a loss of $5 million in 2026 and $4 million in 2025": only words like these keep the loss going
@@ -132,14 +142,18 @@ def _sign_from_words(before, after, previous):
     """"loss", "either" or "" for an amount, from the words between it and the last amount, and just after it."""
     if _LOSS_AFTER.match(after):
         return "loss"
-    clause = before
-    for new_clause in _NEW_CLAUSE.finditer(before):
-        clause = before[new_clause.start() + 1 :]
-    if _LOSS.search(clause):
+    before = _BOTH_WAYS.sub(" income ", _OTHER_NAME.sub(" ", before))
+    if _LOSS.search(_last_clause(before)):
         return "loss"
-    if _OUTGOING.search(clause) or _OUTGOING_AFTER.match(after):
+    if _OUTGOING.search(_last_clause(_BEFORE_COSTS.sub("", before))) or _OUTGOING_AFTER.match(after):
         return "either"
     return previous if not _CONNECTING.sub("", before).strip() else ""
+
+
+def _last_clause(text):
+    """The part of the text after the last place a new statement begins."""
+    starts = [new_clause.start() + 1 for new_clause in _NEW_CLAUSE.finditer(text)]
+    return text[starts[-1] :] if starts else text
 
 
 def _figure(match, text, in_table):
@@ -172,6 +186,15 @@ def _figure(match, text, in_table):
     return Figure("amount", value, unit, places, measure=measure, start=match.start(), end=match.end())
 
 
+def currency_named(text):
+    """The first currency a table's heading names: "$" for "(in millions of U.S. dollars)", or ""."""
+    symbol = re.search(_SYMBOL, text, re.IGNORECASE)
+    if symbol:
+        return symbol[0].upper().replace("US$", "$")
+    word = re.search(r"(?<!canadian )(?<!australian )(?<!hong kong )\b(dollar|euro|pound|yen|naira)s?\b", text, re.IGNORECASE)
+    return _CURRENCY_OF_WORD[word[1].lower()] if word else ""
+
+
 def _counts(after):
     """What an amount counts, from the words after it: "$", "shares", "things" or ""."""
     currency = _CURRENCY_WORD.match(after)
@@ -197,7 +220,7 @@ class Evidence(NamedTuple):
         if figure.kind == "day":
             return figure.name in self.days
         if figure.kind == "year":
-            return figure.name in self.years or any(exact == figure.value for exact, _, _ in self.amounts)
+            return figure.name in self.years or (figure.value, "", "") in self.amounts
         percent = "%" if figure.unit == "%" else ""
         for exact, unit, measure in self.amounts:
             if unit != percent or (measure and figure.measure and measure != figure.measure):
