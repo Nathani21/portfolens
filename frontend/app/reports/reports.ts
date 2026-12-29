@@ -65,7 +65,8 @@ export function shortcutTickers(holdings: { ticker: string }[] | null | undefine
 /** "2026-09-26" -> "26 September 2026". Anything else comes back unchanged. */
 export function formatDate(iso: string): string {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00Z`) : null;
-  if (!date || Number.isNaN(date.getTime())) return iso;
+  // A day that doesn't exist, such as 30 February, would roll over into the next month
+  if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== iso) return iso;
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 }
 
@@ -103,6 +104,11 @@ export function parseAnswer(body: unknown): Answer | null {
 /** What to tell the visitor about a reply that isn't a success. */
 export function errorMessage({ status, body }: Reply): string {
   return textOrNull(fields(body).detail) ?? `The API returned ${status}.`;
+}
+
+/** Whether sending the same request again could work: not for a company that has no report, say. */
+export function canRetry(status: number): boolean {
+  return status === 429 || status >= 500;
 }
 
 type WaitOptions = {

@@ -9,6 +9,7 @@ import { getHoldings, getServerHoldings, subscribeHoldings } from "../holdings-s
 import Logo from "../logo";
 import {
   REPORT_QUESTIONS,
+  canRetry,
   cleanTicker,
   errorMessage,
   formatDate,
@@ -124,11 +125,15 @@ function CompanyPicker({ current, shortcuts }: CompanyPickerProps) {
   );
 }
 
-type LoadState = { kind: "loading" } | { kind: "ready"; report: Report } | { kind: "error"; message: string };
+type LoadState =
+  | { kind: "loading" }
+  | { kind: "ready"; report: Report }
+  | { kind: "error"; message: string; canRetry: boolean };
 
 /** One company's report: opens it, then takes questions. */
 function CompanyReport({ ticker }: { ticker: string }) {
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0); // goes up when the visitor tries again
 
   useEffect(() => {
     const controller = new AbortController();
@@ -143,15 +148,21 @@ function CompanyReport({ ticker }: { ticker: string }) {
         });
         if (!reply) return;
         const report = reply.status === 200 ? parseReport(reply.body) : null;
-        setLoad(report ? { kind: "ready", report } : { kind: "error", message: errorMessage(reply) });
+        setLoad(report ? { kind: "ready", report } : { kind: "error", message: errorMessage(reply), canRetry: canRetry(reply.status) });
       } catch {
-        if (!signal.aborted) setLoad({ kind: "error", message: "Couldn't reach Portfolens. Try again in a moment." });
+        if (signal.aborted) return;
+        setLoad({ kind: "error", message: "Couldn't reach Portfolens. Try again in a moment.", canRetry: true });
       }
     }
 
     open();
     return () => controller.abort();
-  }, [ticker]);
+  }, [ticker, attempt]);
+
+  function tryAgain() {
+    setLoad({ kind: "loading" });
+    setAttempt((count) => count + 1);
+  }
 
   if (load.kind === "loading") {
     return (
@@ -162,9 +173,16 @@ function CompanyReport({ ticker }: { ticker: string }) {
   }
   if (load.kind === "error") {
     return (
-      <p role="alert" className="text-red-400">
-        {load.message}
-      </p>
+      <div className="flex flex-wrap items-center gap-4">
+        <p role="alert" className="text-red-400">
+          {load.message}
+        </p>
+        {load.canRetry && (
+          <button type="button" onClick={tryAgain} className={BUTTON}>
+            Try again
+          </button>
+        )}
+      </div>
     );
   }
 

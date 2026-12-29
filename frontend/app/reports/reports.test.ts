@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  canRetry,
   cleanTicker,
   errorMessage,
   formatDate,
@@ -51,7 +52,7 @@ describe("formatDate", () => {
     assert.equal(formatDate("2026-09-26"), "26 September 2026");
   });
   it("leaves anything else alone", () => {
-    for (const text of ["", "soon", "2026-13-45"]) assert.equal(formatDate(text), text);
+    for (const text of ["", "soon", "2026-13-45", "2026-02-30", "2026-04-31"]) assert.equal(formatDate(text), text);
   });
 });
 
@@ -101,6 +102,13 @@ describe("errorMessage", () => {
     assert.equal(errorMessage({ status: 404, body: { detail: "No report." } }), "No report.");
     assert.equal(errorMessage({ status: 502, body: null }), "The API returned 502.");
     assert.equal(errorMessage({ status: 422, body: { detail: [{}] } }), "The API returned 422.");
+  });
+});
+
+describe("canRetry", () => {
+  it("offers another try only when it could help", () => {
+    for (const status of [429, 500, 502, 503, 504]) assert.equal(canRetry(status), true);
+    for (const status of [200, 400, 404]) assert.equal(canRetry(status), false);
   });
 });
 
