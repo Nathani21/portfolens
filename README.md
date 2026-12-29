@@ -2,9 +2,11 @@
 
 ![CI](https://github.com/Nathani21/portfolens/actions/workflows/ci.yml/badge.svg)
 
-A stock portfolio dashboard where an AI agent builds the view with Google's A2UI protocol.
+A stock portfolio dashboard where an AI agent builds the view with Google's A2UI protocol. You can also ask about a US company's annual report, and see the exact words each answer comes from.
 
-**Live demo:** https://portfolens-nathani.vercel.app (demo prices, not real market data)
+**Live demo:** https://portfolens-nathani.vercel.app (demo prices, not real market data). Company reports are real: [try NVIDIA's](https://portfolens-nathani.vercel.app/reports?ticker=NVDA).
+
+[![The Reports page for NVIDIA: a table of revenue, net income and earnings per share for three years, and an AI answer about revenue with two quotes from the report under it](docs/reports.png)](https://portfolens-nathani.vercel.app/reports?ticker=NVDA)
 
 > The API runs on Render's free plan and sleeps after 15 minutes without visitors. The first visit after that can take about a minute; refresh if you see an error.
 
