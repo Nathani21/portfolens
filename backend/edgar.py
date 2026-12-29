@@ -20,12 +20,14 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from filings import Section, read_report
+from key_figures import KeyFigure, key_figures
 from prices import TTLCache
 
 logger = logging.getLogger(__name__)
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FILINGS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
+CONCEPT_URL = "https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/us-gaap/{label}.json"
 DOCUMENT_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{document}"
 
 # When a company changes its legal structure, the SEC can give it a new number,
@@ -81,6 +83,7 @@ class Report(NamedTuple):
     filed: str
     url: str
     sections: list[Section]
+    figures: tuple[KeyFigure, ...] = ()  # empty if the SEC has none we can use
 
 
 def contact_from_env(value):
@@ -251,7 +254,27 @@ class Edgar:
         folder, document, period_end, filed = found
         url = DOCUMENT_URL.format(cik=cik, folder=folder, document=document)
         page = self._get(url).decode("utf-8", "replace")
-        return Report(company, period_end, filed, url, read_report(page))
+        sections = read_report(page)
+        return Report(company, period_end, filed, url, sections, self._figures(cik, folder, period_end))
+
+    def _figures(self, cik, folder, period_end):
+        """The report's key figures. They're an extra, so a problem here never loses the report."""
+
+        def fetch(label):
+            """The SEC's data for one label, or None if the company never used it."""
+            try:
+                return self._get(CONCEPT_URL.format(cik=cik, label=label))
+            except ReportNotFound:
+                return None
+
+        accession = f"{folder[:10]}-{folder[10:12]}-{folder[12:]}"
+        try:
+            return key_figures(fetch, accession, period_end)
+        except ReportError as error:
+            logger.warning("No key figures for %s: %s", accession, error)
+        except Exception:  # the SEC changed something, or our reading has a bug
+            logger.exception("Reading the key figures for %s failed", accession)
+        return ()
 
     def _latest(self, cik):
         """latest_annual_report() for one SEC number."""

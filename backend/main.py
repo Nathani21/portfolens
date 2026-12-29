@@ -233,6 +233,14 @@ def get_report(ticker: str, request: Request):
         "period_end": report.period_end,
         "filed": report.filed,
         "url": report.url,
+        "figures": [
+            {
+                "name": figure.name,
+                "unit": figure.unit,
+                "years": [{"period_end": year.period_end, "value": year.value} for year in figure.years],
+            }
+            for figure in report.figures
+        ],
         "sections": [
             {
                 "item": section.item,
