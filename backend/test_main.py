@@ -11,6 +11,7 @@ from llm import LLMError
 from openrouter_auth import Login, challenge_for
 from prices import FakePrices, PriceError, PriceService
 from rate_limit import RateLimiter
+from report_answers import ANSWER_SECONDS
 
 
 @pytest.fixture
@@ -517,10 +518,12 @@ class FakeReports:
         """`error` is raised for every ticker if given."""
         self.error = error
         self.asked = []
+        self.waits = []
 
-    def report(self, ticker):
+    def report(self, ticker, wait_s):
         """The fixed report."""
         self.asked.append(ticker)
+        self.waits.append(wait_s)
         if self.error:
             raise self.error
         return REPORT
@@ -568,3 +571,84 @@ def test_reports_are_rate_limited_with_their_own_message(client, monkeypatch):
     assert client.get("/reports/AAPL").status_code == 200
     response = client.get("/reports/AAPL")
     assert (response.status_code, response.json()["detail"]) == (429, "Reports: slow down.")
+
+
+# --- questions about a report ---
+
+RISK = "Our suppliers could fail at any time."
+QA_REPORT = REPORT._replace(sections=[Section("1A", "Risk Factors", RISK)])
+QA_REPLY = json.dumps({"found": True, "points": [{"quote": RISK, "sentence": "A supplier could fail."}]})
+
+
+@pytest.fixture
+def qa(client, monkeypatch):
+    """A client with one readable report and a working AI; returns (client, fake reports)."""
+    fake = FakeReports()
+    monkeypatch.setattr(fake, "report", lambda ticker, wait_s: fake.waits.append(wait_s) or QA_REPORT)
+    monkeypatch.setattr(main, "reports", fake)
+    monkeypatch.setattr(main, "planner", FakePlanner(QA_REPLY))
+    return client, fake
+
+
+def ask_aapl(client, question="What are the supplier risks?", **kwargs):
+    """POST a question about AAPL's report."""
+    return client.post("/reports/AAPL/ask", json={"question": question}, **kwargs)
+
+
+def test_ask_report(qa):
+    client, fake = qa
+    body = ask_aapl(client).json()
+    assert body["answer"] == "A supplier could fail."
+    assert body["quotes"] == [{"text": RISK, "section": "Risk Factors", "table": None}]
+    assert (body["company"], body["period_end"], body["url"]) == ("Apple Inc.", "2026-09-26", REPORT.url)
+    assert fake.waits == [main.REPORT_WAIT_S]
+
+
+def test_waiting_for_the_report_and_the_ai_fits_in_the_proxys_time():
+    assert main.REPORT_WAIT_S + ANSWER_SECONDS < 28  # leaves time for the search
+
+
+@pytest.mark.parametrize("question, status", [("", 400), ("x" * 301, 400)])
+def test_ask_report_checks_the_question_first(qa, question, status):
+    client, fake = qa
+    assert ask_aapl(client, question).status_code == status
+    assert fake.waits == []
+
+
+def test_a_report_that_isnt_ready_doesnt_use_up_a_question(client, monkeypatch):
+    monkeypatch.setattr(main, "planner", FakePlanner(QA_REPLY))
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 1}))
+    monkeypatch.setattr(main, "reports", FakeReports(ReportNotReady("Still reading.")))
+    assert [ask_aapl(client).status_code for _ in range(3)] == [503] * 3
+    monkeypatch.setattr(main, "reports", FakeReports())
+    assert ask_aapl(client, "Any risk?").status_code == 200
+
+
+def test_report_questions_share_the_ai_limit(qa, monkeypatch):
+    client, _ = qa
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 1}))
+    assert ask_aapl(client, "volcanoes?").json()["quotes"] == []  # nothing matches, so nothing is counted
+    assert [ask_aapl(client).status_code for _ in range(2)] == [200, 429]
+
+
+def test_ask_report_without_ai_shows_passages(qa, monkeypatch):
+    client, _ = qa
+    monkeypatch.setattr(main, "planner", None)
+    body = ask_aapl(client).json()
+    assert body["fallback"] is True
+    assert body["quotes"][0]["text"] == RISK
+
+
+def test_ask_report_with_the_visitors_own_key(qa, monkeypatch):
+    client, _ = qa
+    monkeypatch.setattr(main, "FRONTEND_URL", SITE)
+    monkeypatch.setattr(main, "limiter", RateLimiter({"per_client_per_minute": 0}))  # ours is used up
+    monkeypatch.setattr(main, "visitor_client", lambda key: FakePlanner("not json"))
+    body = ask_aapl(client, headers=OWN_KEY_HEADER).json()
+    assert body["fallback"] is True
+    assert "connect it again" in body["reason"]
+
+
+def test_ask_report_is_off_without_a_contact_email(client, monkeypatch):
+    monkeypatch.setattr(main, "reports", None)
+    assert ask_aapl(client).status_code == 404

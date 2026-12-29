@@ -97,11 +97,11 @@ def clean_text(text, max_length):
     return text[:max_length].rstrip()
 
 
-def clean_question(text):
+def clean_question(text, about="your portfolio"):
     """Tidy the user's question. Raises ValueError with a user-facing message."""
     question = _SPACES.sub(" ", str(text)).strip()
     if not question:
-        raise ValueError("Ask a question about your portfolio.")
+        raise ValueError(f"Ask a question about {about}.")
     if len(question) > MAX_QUESTION_LENGTH:
         raise ValueError(f"Keep questions under {MAX_QUESTION_LENGTH} characters.")
     return question

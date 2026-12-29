@@ -37,7 +37,17 @@ Check http://127.0.0.1:8000/health: `"prices"` says `demo` or `live`.
 
 ## Company reports
 
-`GET /reports/AAPL` finds a US company's latest annual report (10-K) and splits it into its sections, such as Risk Factors. It's the first step towards asking questions about a report; there's no page for it yet.
+`GET /reports/AAPL` finds a US company's latest annual report (10-K) and splits it into its sections, such as Risk Factors. There's no page for reports yet.
+
+`POST /reports/AAPL/ask` with `{"question": "What are the biggest risks?"}` answers a question from that report. Portfolens finds the best-matching passages by keyword and sends only those to the AI, then checks what comes back:
+
+- **Quotes:** every sentence of the answer must come with its own quote. A quote is shown only if its exact words are in the report, as the report's own sentence, with the section it's from. Quotes stop after about 80 words, and one from late in a very long sentence starts at the quoted part, so words around it can be missing; "…" marks where.
+- **Numbers:** a sentence with a number, or its unit, that isn't in the quotes is left out. If that leaves nothing, only the quotes are shown. The report's own year is the one exception. A close rounding is fine, such as 416.2 billion for 416,161 million. Amounts, years and dates are kept apart, and so are dollars, other currencies and numbers of shares. A loss can't pass for a profit, though "rose" and "fell" aren't checked. For a table row, the unit comes from the table's heading (if it isn't clear, the row's numbers can't be used), and the heading ("in millions", and the years if found) is sent with the quote. Numbers spelled out as words aren't checked, nor is whether the AI matched a figure to the right year.
+- **No AI, or a reply that fails the checks:** you get the best-matching passages instead.
+
+The answer's wording is still the AI's, so it can be wrong; for example, it could say "rose" where the report says "fell". Trust the quotes, not the sentence.
+
+More about reports:
 
 - **Source:** EDGAR, the US Securities and Exchange Commission's public database. It's free and needs no key.
 - **Setup:** set `SEC_CONTACT_EMAIL` on the backend. The SEC asks every program for a contact email, so it's sent with each request to them and nowhere else. Leave it empty to switch reports off.
