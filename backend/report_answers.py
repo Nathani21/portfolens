@@ -15,7 +15,15 @@ from typing import NamedTuple
 from agent import clean_text
 from report_figures import Evidence, clip, evidence_from, figure_start, read_figures
 from report_search import best_passages, split_passages
-from report_tables import TableHeading, describe, is_row, next_heading, scale_of_row
+from report_tables import (
+    TableHeading,
+    describe,
+    is_columns,
+    is_row,
+    measure_of_row,
+    next_heading,
+    scale_of_row,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -150,15 +158,19 @@ def make_quote(passage, start, end):
         shown.append(piece)
         words_left -= len(part.split())
         line = passage.text[passage.text.rfind("\n", 0, place) + 1 :].split("\n", 1)[0]
-        scale = ""
-        if is_row(line):
-            heading = heading_at(passage, place)
-            scale = scale_of_row(line, heading)
+        heading = heading_at(passage, place)
+        if is_columns(line, heading):  # years only, never amounts
+            evidence |= Evidence(years=frozenset(_YEAR.findall(piece)))
+            evidence |= evidence_from([figure for figure in read_figures(piece) if figure.kind == "day"])
+        elif is_row(line):
+            scale, measure = scale_of_row(line, heading), measure_of_row(line)
             table = table if any(table) else heading
             # A row's years and dates are in its table's heading
             evidence |= Evidence(years=frozenset(_YEAR.findall(heading.columns)))
             evidence |= evidence_from([figure for figure in read_figures(heading.columns) if figure.kind == "day"])
-        evidence |= evidence_from(read_figures(piece), scale)
+            evidence |= evidence_from(read_figures(piece, in_table=True), scale, measure)
+        else:
+            evidence |= evidence_from(read_figures(piece))
         place += len(part) + 1
     text = ("\u2026" if begins_late else "") + " ".join(shown)
     return Quote(text, passage.section, table, evidence)

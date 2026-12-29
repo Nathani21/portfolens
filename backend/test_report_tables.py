@@ -3,8 +3,10 @@ import pytest
 from report_tables import (
     TableHeading,
     describe,
+    is_columns,
     is_prose,
     is_row,
+    measure_of_row,
     next_heading,
     scale_of_row,
 )
@@ -104,9 +106,9 @@ def test_a_second_block_of_columns_with_no_unit_is_unclear():
     assert scale("(In millions)", "2026 2025", "Net sales 5 6", "Stores", "2026 2025", "Open 5 6") is None
 
 
-@pytest.mark.parametrize("line", ["Net income 2021 2000 1999", "Net income $ 2026 $ 2025", "In 2026 and 2025 it grew a lot."])
+@pytest.mark.parametrize("line", ["Net income 2021 2000 1999", "Net income $ 2026 $ 2025", "Net income 2025 2024", "In 2026 and 2025 it grew a lot."])
 def test_what_isnt_a_line_of_years(line):
-    assert next_heading(TableHeading(), line).columns == ""
+    assert is_columns(line, TableHeading()) is False
 
 
 @pytest.mark.parametrize(
@@ -127,6 +129,67 @@ def test_rows_and_prose(line, row, prose):
 
 def test_describe():
     assert describe(TableHeading()) == ""
-    assert describe(TableHeading("million", "thousand", True, "2026 2025", "Earnings per share:"), "; ") == (
+    assert describe(TableHeading("million", "thousand", "per-share amounts", "2026 2025", "Earnings per share:"), "; ") == (
         "; in millions, shares in thousands, except per-share amounts; columns: 2026 2025; under: Earnings per share:"
     )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "2026 2026 2025 2025",
+        "2026 2025 2026 2025",
+        "2026 Change 2025 Change 2024",
+        "September 26, 2026 September 27, 2025 September 28, 2024",
+        "(millions of dollars) Note Reference Number 2025 2024 2023",
+        "Year ended December 31, (in millions, except ratios) 2025 2024",
+        "Segment 2026 2025",
+    ],
+)
+def test_a_line_of_years(line):
+    assert is_columns(line, TableHeading())
+
+
+def test_a_labelled_row_never_replaces_the_tables_years():
+    heading = TableHeading("million", "million", columns="2026 2025")
+    for line in ("Net income 2025 2024", "Stores 2025 2024"):
+        assert next_heading(heading, line).columns == "2026 2025"
+
+
+def test_an_unknown_unit_stays_unknown_until_a_heading_gives_one():
+    unsure = TableHeading(has_rows=True, is_unsure=True)
+    assert next_heading(unsure, "2026 2025").is_unsure
+    assert next_heading(unsure, "(Shares in thousands)").is_unsure
+    assert not next_heading(unsure, "(In millions)").is_unsure
+
+
+def test_a_per_share_group_just_above_its_years_still_counts():
+    assert scale(PLAIN, "Net sales 5 6", "Earnings per share:", "2026 2025", "Diluted earnings 8.25 7.46") == ""
+    # but not once its rows are over
+    assert scale(PLAIN, "Net sales 5 6", "Earnings per share:", "Basic 8 7", "2026 2025", "Diluted 8 7") is None
+
+
+@pytest.mark.parametrize(
+    "line, words",
+    [
+        (PLAIN, "in millions, except per-share amounts"),
+        ("(In millions, except ratios)", "in millions, except some rows"),
+        ("(In millions, except share data)", "in millions, except numbers of shares"),
+        ("(In millions)", "in millions"),
+    ],
+)
+def test_describe_says_only_what_the_heading_does(line, words):
+    assert describe(next_heading(TableHeading(), line)) == words
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [("Net sales $ 5 6", "$"), ("Weighted-average shares, diluted 5 6", "shares"), ("Other income 5 6", ""), ("Total", "")],
+)
+def test_what_a_row_counts(line, expected):
+    assert measure_of_row(line) == expected
+
+
+def test_a_bracketed_amount_that_looks_like_a_year():
+    assert is_row("Other expense (2026)")
+    assert not is_row("Other expense (fiscal 2026)")

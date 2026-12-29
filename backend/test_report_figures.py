@@ -26,6 +26,8 @@ def supports(quote, answer):
         ("\u2212416", [("-416", "")]),
         ("$ (416) (1,200 ) ($5)", [("-416", ""), ("-1200", ""), ("-5", "")]),
         ("(6)%", [("-6", "%")]),
+        ("Net income was ($416 million).", [("-416", "million")]),
+        ("Sales rose 6% ($5 million)", [("6", "%"), ("5", "million")]),  # a remark
         ("rose $5 million (6%)", [("5", "million"), ("6", "%")]),  # brackets around a remark, not a minus
         ("10-12 people, COVID-19", [("10", ""), ("12", ""), ("19", "")]),  # hyphens, not minuses
         ("$12.5B and 3bn", [("12.5", "billion"), ("3", "billion")]),
@@ -82,10 +84,66 @@ def test_supports(quote, answer, expected):
 
 def test_an_unknown_unit_proves_only_what_states_its_own():
     evidence = evidence_from(read_figures("Sales 416 5% 3 million"), None)
-    assert evidence.amounts == {(Decimal(5), "%"), (Decimal(3_000_000), "")}
+    assert evidence.amounts == {(Decimal(5), "%", ""), (Decimal(3_000_000), "", "")}
 
 
 @pytest.mark.parametrize("words, expected", [(3, "Sales were $416 million\u2026"), (4, "Sales were $416 million\u2026"), (9, None)])
 def test_clip_keeps_a_number_and_its_unit_together(words, expected):
     text = "Sales were $416 million in all"
     assert clip(text, words) == (expected or text)
+
+
+INCOME = "Net income was $416 million."
+LOSS = "Net loss was $416 million."
+BOTH_NEGATIVE = "Net loss was $(416) million and revenue was $(300) million."
+
+
+@pytest.mark.parametrize(
+    "quote, answer, expected",
+    [
+        (INCOME, LOSS, False),
+        (LOSS, INCOME, False),
+        (LOSS, LOSS, True),
+        (LOSS, "It lost $416 million.", True),
+        (LOSS, "It made a $416 million loss.", True),
+        ("Net income was ($416 million).", INCOME, False),
+        ("Net income was ($416 million).", "Net income was -$416 million.", True),
+        (BOTH_NEGATIVE, "Net loss was $416 million and revenue was $300 million.", False),
+        (BOTH_NEGATIVE, LOSS, True),
+        ("Net loss was $5 million. Revenue was $416 million.", "Revenue was $416 million.", True),
+        ("Net loss was $5 million in 2026 and $4 million in 2025.", "The net loss was $4 million in 2025.", True),
+        ("Net income (loss) 28,844 33,680", "Net income was 28,844.", True),
+        ("Net income (loss) (28,844) 33,680", "Net income was 28,844.", False),
+        ("Provision for credit losses 14,212", "It set aside 14,212 for loans.", True),
+        ("Interest expense (1,234)", "Interest expense was 1,234.", True),
+        ("Dividends 15,421", "It paid 15,421 in dividends.", True),
+        ("Total sales 416 450", "Sales fell to 416 from 450.", True),
+        ("(127,446) (120,686)", "It used 127,446, compared with 120,686.", True),
+    ],
+)
+def test_a_loss_never_passes_for_a_profit(quote, answer, expected):
+    assert supports(quote, answer) is expected
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ("Cash was $5 million.", True),
+        ("Cash was 5 million dollars.", True),
+        ("Cash was US$5 million.", True),
+        ("Cash was 5 million.", True),
+        ("There were 5 million shares.", False),
+        ("There were 5 million common shares.", False),
+        ("It has 5 million customers.", False),
+        ("It paid 5 million euros.", False),
+        ("It paid \u20ac5 million.", False),
+        ("It paid C$5 million.", False),
+    ],
+)
+def test_dollars_are_not_shares_or_euros(answer, expected):
+    assert supports("Cash was $5 million.", answer) is expected
+
+
+def test_in_a_table_a_bracketed_number_is_an_amount():
+    assert [f.kind for f in read_figures("Other expense (2026)", in_table=True)] == ["amount"]
+    assert [f.kind for f in read_figures("Other expense (fiscal 2026)", in_table=True)] == ["year"]

@@ -30,6 +30,23 @@ _NOT_MONEY = re.compile(r"\bratio\b|\bnumber of\b|\bemployees\b|\bpercent", re.I
 _INTRODUCES = re.compile(r"\b(?:following|below|is|are|was|were|shows?|presents?|summari[sz]es)\b", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.!?][\"'\u201d\u2019)]*(?:\s*\(\d+\))?$")
 _YEAR = re.compile(r"\b(?:19|20)\d\d\b")
+_BRACKETS = re.compile(r"\([^)]*\)")
+_COLUMN_WORDS = frozenset(
+    re.findall(
+        r"\w+",
+        """
+        year years fiscal calendar ended ending end as at of or for the and on in to three six nine twelve months month
+        quarter quarters first second third fourth q january february march april may june july august september october
+        november december jan feb mar apr jun jul aug sep sept oct nov dec change changes percent percentage increase
+        decrease variance vs versus note notes reference number total average dollars amounts millions thousands billions
+        """,
+    )
+)
+_MONEY_WORD = re.compile(
+    r"\b(?:income|sales|revenues?|costs?|expenses?|cash|assets|liabilities|equity|debt|earnings|tax(?:es)?|profits?|loss(?:es)?"
+    r"|dividends?|shares?|margin|interest|capital)\b",
+    re.IGNORECASE,
+)
 
 
 class TableHeading(NamedTuple):
@@ -37,9 +54,10 @@ class TableHeading(NamedTuple):
 
     scale: str = ""  # "million" if its figures are in millions, "dollar" if it says plain dollars
     share_scale: str = ""  # the same for numbers of shares, often different
-    has_exceptions: bool = False  # "in millions, except per-share amounts"
+    exceptions: str = ""  # what isn't in that unit, such as "per-share amounts"
     columns: str = ""  # the line with the years, such as "Years ended 2026 2025 2024"
     group: str = ""  # a line above some rows that says they're about shares, such as "Earnings per share:"
+    group_has_rows: bool = False
     has_rows: bool = False  # whether rows have started, so the next heading is another table's
     is_unsure: bool = False  # a new block of columns began without saying its unit
 
@@ -59,9 +77,9 @@ def next_heading(heading, line):
     line = line.strip()
     if is_prose(line):
         heading = TableHeading()  # a paragraph ends the table, but may introduce the next one's unit
-    is_columns = _is_columns(line)
-    if not is_columns and is_row(line):
-        return heading._replace(has_rows=True)
+    has_years = is_columns(line, heading)
+    if not has_years and is_row(line):
+        return heading._replace(has_rows=True, group_has_rows=bool(heading.group))
 
     about_shares = _SHARES.search(line)
     scale, share_scale = _SCALE.search(line), _SHARE_SCALE.search(_PER_SHARE.sub("", line))
@@ -71,17 +89,30 @@ def next_heading(heading, line):
         if own and not _PER_SHARE.search(line):
             heading = heading._replace(share_scale=own[1].lower())
     elif scale or share_scale or _IN_DOLLARS.search(line):
+        main, shares = _read_scales(line, scale, share_scale)
         heading = TableHeading(
-            *_read_scales(line, scale, share_scale),
-            has_exceptions="except" in line.lower() or bool(_PER_SHARE.search(line)),
+            main,
+            shares,
+            _exceptions(line),
+            is_unsure=heading.is_unsure and not main,
             # The years can come just before the unit. If rows came first, they're the last table's
             columns="" if heading.has_rows else heading.columns,
         )
-    if is_columns:
+    if has_years:
         if heading.has_rows:
-            heading = heading._replace(has_rows=False, is_unsure=bool(heading.scale))
+            heading = heading._replace(has_rows=False, is_unsure=heading.is_unsure or bool(heading.scale))
         heading = heading._replace(columns=line)
-    return heading._replace(group=line if about_shares and (is_group or not scale) else "")
+        if not about_shares and not heading.group_has_rows:
+            return heading  # "Earnings per share:" can come just above its own line of years
+    return heading._replace(group=line if about_shares and (is_group or not scale) else "", group_has_rows=False)
+
+
+def _exceptions(line):
+    """What a heading line leaves out of its unit, in words."""
+    if _PER_SHARE.search(line):
+        return "per-share amounts"
+    exceptions = line.lower().partition("except")[2]
+    return "some rows" if exceptions and not _SHARES.search(exceptions) else ""
 
 
 def _read_scales(line, scale, share_scale):
@@ -93,28 +124,40 @@ def _read_scales(line, scale, share_scale):
     return main, "" if _SHARES.search(exceptions) else main
 
 
-def _is_columns(line):
-    """Whether a line is the years above a table's columns: two or more, in order, close together."""
-    if "$" in line or is_prose(line):
+def is_columns(line, heading):
+    """Whether a line is the years above a table's columns, such as "Years ended 2026 2025 2024"."""
+    if is_prose(line):
         return False
-    years = [int(year) for year in _YEAR.findall(line)]
-    ordered = years in (sorted(set(years)), sorted(set(years), reverse=True))
-    if len(years) < 2 or not ordered or max(years) - min(years) > 10:
+    label = _BRACKETS.sub(" ", line)
+    years = [int(year) for year in _YEAR.findall(label)]
+    if "$" in label or len(set(years)) < 2 or max(years) - min(years) > 10:
         return False
-    return all(figure.kind != "amount" or int(figure.value) in years for figure in read_figures(line))
+    # In order, and a year can have several columns: "2026 2026 2025 2025" or "2026 2025 2026 2025"
+    different = list(dict.fromkeys(years))
+    repeats = years == different * (len(years) // len(different))
+    if different not in (sorted(different), sorted(different, reverse=True)) or not (
+        repeats or years in (sorted(years), sorted(years, reverse=True))
+    ):
+        return False
+    if any(figure.kind == "amount" and abs(figure.value) not in years for figure in read_figures(label)):
+        return False
+    words = [word for word in re.findall(r"[a-z]+", label.lower()) if word not in _COLUMN_WORDS]
+    # "Net income 2025 2024" is a row whose amounts look like years. Other words can be a table's
+    # title, but only before it has any columns or rows
+    return not words or not (heading.columns or heading.has_rows or _MONEY_WORD.search(label))
 
 
 def is_row(line):
     """Whether a line is a table row: words, then figures up to the end."""
     if is_prose(line):
         return False
-    amounts = [figure for figure in read_figures(line) if figure.kind == "amount"]
+    amounts = [figure for figure in read_figures(line, in_table=True) if figure.kind == "amount"]
     return bool(amounts) and not line[amounts[-1].end :].strip(" )%$-\u2013\u2014")
 
 
 def scale_of_row(line, heading):
     """The unit of a row's figures: "", "thousand", "million"... or None if it isn't clear."""
-    figures = read_figures(line)
+    figures = read_figures(line, in_table=True)
     plain = [figure for figure in figures if figure.kind == "amount" and not figure.unit]
     if not plain:
         return ""
@@ -136,7 +179,7 @@ def scale_of_row(line, heading):
         if _SHARE_COUNT.search(heading.group):
             return shares
         return "" if _PER_SHARE.search(heading.group) else None
-    if heading.group and heading.has_exceptions:
+    if heading.group and (heading.exceptions or heading.share_scale != heading.scale):
         return None  # "Net income" below "Earnings per share:" could be either
     if not has_currency and _SHARES.search(label):
         return shares if heading.share_scale == heading.scale else None
@@ -147,6 +190,15 @@ def scale_of_row(line, heading):
     return main
 
 
+def measure_of_row(line):
+    """What a row's figures count: "$" if any has a dollar sign (often only the first does), "shares", or ""."""
+    amounts = [figure for figure in read_figures(line, in_table=True) if figure.kind == "amount" and figure.unit != "%"]
+    currency = next((figure.measure for figure in amounts if figure.has_currency), "")
+    if currency or not amounts:
+        return currency
+    return "shares" if _SHARE_COUNT.search(line[: amounts[0].start]) else ""
+
+
 def describe(heading, start=""):
     """A table heading in words, after `start`, or "" if there's nothing to say."""
     parts = []
@@ -154,7 +206,7 @@ def describe(heading, start=""):
         unit = f"in {heading.scale}s"
         if heading.share_scale != heading.scale:
             unit += f", shares in {heading.share_scale}s" if heading.share_scale else ", except numbers of shares"
-        parts.append(unit + (", except per-share amounts" if heading.has_exceptions else ""))
+        parts.append(unit + (f", except {heading.exceptions}" if heading.exceptions else ""))
     if heading.columns:
         parts.append(f"columns: {clip(heading.columns, 30)}")
     if heading.group:

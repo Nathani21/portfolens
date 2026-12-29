@@ -437,3 +437,44 @@ def test_a_table_too_long_to_find_its_heading_proves_nothing():
     rows = "\n".join(f"Other row number {i} 1,111 2,222" for i in range(1_000))
     text = TABLE.split("Total net")[0] + rows + "\nTotal number sold 478,834 416,161"
     assert table_answer("It sold 478,834.", "Total number sold 478,834 416,161", text)[2] == NUMBERS_LEFT_OUT
+
+
+def test_a_quoted_line_of_years_is_never_an_amount():
+    quote = "2026 2025 2024\nNet sales of shoes 200 100 50"
+    text = "(In millions)\n" + quote
+    assert table_answer("Net sales were 200 million in 2026.", quote, text)[2] is None
+    assert table_answer("Net sales were 2,026 million.", quote, text)[2] == NUMBERS_LEFT_OUT
+    assert table_answer("Net sales were $2026.", quote, text)[2] == NUMBERS_LEFT_OUT
+
+
+def test_a_dollar_row_is_not_shares_or_euros():
+    assert table_answer("It sold 416,161 million shares.")[2] == NUMBERS_LEFT_OUT
+    assert table_answer("Net sales were 416,161 million euros.")[2] == NUMBERS_LEFT_OUT
+
+
+# Real rows and answers from Apple's and ExxonMobil's reports, which must keep working
+STATEMENT = "(In millions, except number of shares, which are reflected in thousands, and per-share amounts)\n2026 2025 2024\n"
+EXXON = "(millions of dollars) Note Reference Number 2025 2024 2023\n"
+WORKERS = "The number of regular employees was 58 thousand, 61 thousand, and 62 thousand at years ended 2025, 2024, and 2023, respectively."
+
+
+@pytest.mark.parametrize(
+    "above, row, answer",
+    [
+        (STATEMENT, ROW, "It made 416,161 million dollars in 2025 and 391,035 million dollars in 2024."),
+        ("(dollars in millions):\n2026 Change 2025 Change 2024\n", "Total net sales $ 478,834 15 % $ 416,161 6 % $ 391,035",
+         "Sales were $478.8 billion in 2026, up 15% from 2025."),
+        ("2026 2025 2024\n", "Diluted earnings per share $ 8.98 $ 7.46 $ 6.08",
+         "Diluted earnings per share were $8.98 in 2026, $7.46 in 2025, and $6.08 in 2024."),
+        (STATEMENT + "Net income 1 2 3\nEarnings per share:\n", "Diluted $ 8.98 $ 7.46 $ 6.08",
+         "Diluted earnings per share were $8.98 in 2026."),
+        (STATEMENT, "Cash used in financing activities (127,446) (120,686) (121,983)",
+         "Apple used 127,446 million in cash for financing activities in 2026."),
+        (EXXON, "Net income (loss) attributable to ExxonMobil 28,844 33,680 36,010",
+         "ExxonMobil's net income attributable to the company was 28,844 million dollars in 2025."),
+        ("", WORKERS, "ExxonMobil had 58,000 regular employees at the end of 2025."),
+        ("", WORKERS, "The company had 58 thousand regular employees at year-end 2025, down from 61 thousand in 2024."),
+    ],
+)
+def test_real_answers_still_pass(above, row, answer):
+    assert table_answer(answer, row, above + row)[::2] == (answer, None)
