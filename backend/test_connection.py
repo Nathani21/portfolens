@@ -175,6 +175,14 @@ def test_the_next_address_is_tried(server, monkeypatch):
     assert get("http://example.com/", 5) == b"hello"
 
 
+def test_an_unsupported_kind_of_address_is_skipped(server, monkeypatch):
+    """A machine without IPv6 can't even create a socket for an IPv6 address."""
+    unsupported = (-5, socket.SOCK_STREAM, 0, "", ("::1", 443))
+    working = (socket.AF_INET, socket.SOCK_STREAM, 0, "", (LOCAL, server(say_hello)))
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [unsupported, working])
+    assert get("http://example.com/", 5) == b"hello"
+
+
 @pytest.mark.parametrize("scheme", ["http", "https"], ids=["waiting-for-a-reply", "encryption"])
 def test_a_silent_site_ends_at_the_deadline(server, scheme):
     assert seconds_until_error(f"{scheme}://{LOCAL}:{server(stay_silent)}/", 0.3) < 1

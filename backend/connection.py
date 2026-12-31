@@ -126,9 +126,9 @@ def _connect(addresses, sockets, time_left, wait_s):
     """A socket connected to the first address that answers. Raises the last OSError if none do."""
     problem = OSError("the site has no address")
     for family, kind, protocol, _name, address in addresses:
-        sock = socket.socket(family, kind, protocol)
-        sockets.append(sock)
         try:
+            sock = socket.socket(family, kind, protocol)  # fails for a kind this machine doesn't support
+            sockets.append(sock)  # open_connection closes them all
             sock.settimeout(min(time_left(), wait_s))
             sock.connect(address)
             sock.settimeout(wait_s)
@@ -136,6 +136,5 @@ def _connect(addresses, sockets, time_left, wait_s):
             time_left()  # the watchdog can't cut a socket that isn't connected yet
             return sock
         except OSError as error:
-            sock.close()
             problem = error
     raise problem
