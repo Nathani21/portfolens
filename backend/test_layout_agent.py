@@ -9,6 +9,7 @@ from layout_agent import (
     LayoutError,
     build_layout_prompt,
     clean_label,
+    clean_sentences,
     layout_answer,
     layout_from_env,
     parse_layout,
@@ -129,15 +130,33 @@ def test_clean_label_removes_words_with_digits_and_markup(text, expected):
     assert clean_label(text) == expected
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # Seen on the live site as "...starting with NVDA at"
+        ("Your largest positions ranked by weight, starting with NVDA at 29.2%.", ""),
+        ("NVDA is your biggest holding. It makes up 29.2% of the total. MSFT is next.", "NVDA is your biggest holding. MSFT is next."),
+        ("NVDA is **well** ahead", "NVDA is well ahead"),
+        ("", ""),
+    ],
+)
+def test_a_summary_never_keeps_half_a_sentence(text, expected):
+    assert clean_sentences(text, 200) == expected
+
+
+def test_a_long_summary_stops_after_a_whole_sentence():
+    assert clean_sentences("NVDA is ahead. MSFT is next in line.", 20) == "NVDA is ahead."
+
+
 def test_digits_removed_from_title_summary_and_labels():
     layout = [
         {"id": "content", "component": "Column", "children": ["t", "v"]},
         {"id": "t", "component": "SectionTitle", "text": "Top 3 movers"},
         VALUE,
     ]
-    title, summary, components = parse(layout, title="Up 5% today", summary="Apple rose 2%.")
+    title, summary, components = parse(layout, title="Up 5% today", summary="Apple led today. It rose 2%.")
     assert title == "Up today"
-    assert summary == "Apple rose"
+    assert summary == "Apple led today."
     assert components[1]["text"] == "Top movers"
 
 

@@ -6,7 +6,8 @@ checks every component before anything is drawn:
 
 - only the component types and properties listed in AI_COMPONENTS
 - every number comes from a binding to a path that exists in our data model;
-  any word containing a digit is removed from the AI's own text
+  any word containing a digit is removed from the AI's own labels, and any
+  sentence containing one from its summary
 - one component can't mix data from two holdings (no AAPL value beside MSFT)
 - the components form one tree under "content", with no loops
 - the screen shows at least one piece of portfolio data (an empty answer is useless)
@@ -36,6 +37,7 @@ MAX_WEIGHT = 4
 
 ID_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _WORD_WITH_DIGIT = re.compile(r"\S*\d\S*")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _STOCK_PATH = re.compile(r"^/stocks/([^/]+)/")
 
 LAYOUTS = {"plan", "a2ui"}
@@ -90,6 +92,22 @@ def layout_from_env(value):
 def clean_label(text, max_length=MAX_LABEL_LENGTH):
     """AI-written text without markup and without any word that contains a digit."""
     return clean_text(_WORD_WITH_DIGIT.sub("", text), max_length)
+
+
+def clean_sentences(text, max_length):
+    """AI-written sentences without markup, leaving out every whole sentence that has a digit.
+
+    Deleting only the number would leave half a sentence, such as "starting with NVDA at".
+    """
+    kept = ""
+    for sentence in _SENTENCE_END.split(clean_text(text, len(text))):
+        if any(letter.isdigit() for letter in sentence):
+            continue
+        longer = f"{kept} {sentence}".strip()
+        if len(longer) > max_length:
+            break
+        kept = longer
+    return kept
 
 
 def _binding(value, allowed_paths, component_id, prop):
@@ -260,7 +278,7 @@ def parse_layout(text, allowed_paths):
     if not title:
         raise LayoutError("The AI's reply had no title.")
     summary = data.get("summary")
-    summary = clean_label(summary, MAX_SUMMARY_LENGTH) if isinstance(summary, str) else ""
+    summary = clean_sentences(summary, MAX_SUMMARY_LENGTH) if isinstance(summary, str) else ""
 
     raw = data.get("components")
     if not isinstance(raw, list) or not raw:
@@ -280,7 +298,7 @@ def build_layout_prompt(question, positions, allowed_paths):
     totals = sorted(p for p in allowed_paths if p.startswith("/totals/"))
     stock_fields = sorted({p.rsplit("/", 1)[1] for p in allowed_paths if p.startswith("/stocks/")})
     return f"""You design one screen of a stock portfolio dashboard that answers the user's question.
-Reply with JSON: a short "title", a one-sentence "summary", and "components".
+Reply with JSON: a short "title", a one-sentence "summary" in words, and "components".
 
 Components form a tree. The top one must have "id": "{CONTENT_ID}" (usually a Column).
 Every other component must be a child of exactly one component. Ids use letters,
@@ -298,7 +316,8 @@ Component types and their properties:
 - HoldingRow: one holding; bind "ticker", "shares", "points" (sparkline), "sparkTrend", "value",
   "change", "changeTrend", "share", "sharePct" to the same holding's fields
 
-Numbers: never write a number yourself. Words with digits are deleted. Every number
+Numbers: never write a number yourself. Words with digits are deleted, and so is a
+summary with digits. Say "NVDA is well ahead", not how far ahead. Every number
 must be a binding: {{"@path": "/totals/value"}} or {{"@path": "/stocks/AAPL/value"}}.
 Total paths: {", ".join(totals)}
 Each holding has: {", ".join(f"/stocks/TICKER/{f}" for f in stock_fields)}
