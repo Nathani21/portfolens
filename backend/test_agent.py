@@ -8,6 +8,7 @@ from agent import (
     PlanError,
     build_prompt,
     clean_question,
+    clean_summary,
     clean_text,
     holding_line,
     parse_plan,
@@ -245,3 +246,26 @@ def test_plan_answer_survives_a_crash_in_our_checks(monkeypatch, caplog):
     assert plan == FALLBACK_PLAN
     assert "couldn't be used" in reason
     assert "a bug" in caplog.text
+
+
+# --- the AI's one-sentence summary ---
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("NVDA is **well** ahead of the rest.", "NVDA is well ahead of the rest."),
+        # Seen on the live site as "...starting with NVDA at"
+        ("Your largest positions ranked by weight, starting with NVDA at 29.2%.", ""),
+        ("U.S. stocks rose 2%.", ""),
+        ("U.S. stocks rose today.", "U.S. stocks rose today."),
+        ("", ""),
+    ],
+)
+def test_a_summary_is_whole_or_missing(text, expected):
+    assert clean_summary(text) == expected
+
+
+def test_a_long_summary_ends_after_a_whole_word():
+    summary = clean_summary("ahead, " * 100)
+    assert summary.endswith("ahead\u2026")
+    assert len(summary) <= 201

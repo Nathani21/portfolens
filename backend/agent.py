@@ -97,6 +97,20 @@ def clean_text(text, max_length):
     return text[:max_length].rstrip()
 
 
+def clean_summary(text):
+    """The AI's one-sentence summary without markup, or "" if it has a digit.
+
+    Numbers must come from our code, never from the AI. Deleting only the number
+    would leave half a sentence, such as "starting with NVDA at".
+    """
+    summary = clean_text(text, len(text))
+    if any(ch.isdigit() for ch in summary):
+        return ""
+    if len(summary) > MAX_SUMMARY_LENGTH:
+        summary = summary[:MAX_SUMMARY_LENGTH].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
+    return summary
+
+
 def clean_question(text, about="your portfolio"):
     """Tidy the user's question. Raises ValueError with a user-facing message."""
     question = _SPACES.sub(" ", str(text)).strip()
@@ -147,9 +161,7 @@ def parse_plan(text, known_tickers):
         title = DEFAULT_TITLE  # numbers must come from our code, never from the AI
 
     summary = data.get("summary")
-    summary = clean_text(summary, MAX_SUMMARY_LENGTH) if isinstance(summary, str) else ""
-    if any(ch.isdigit() for ch in summary):
-        summary = ""  # numbers must come from our code, never from the AI
+    summary = clean_summary(summary) if isinstance(summary, str) else ""
 
     sections, seen = [], set()
     raw_sections = data.get("sections")

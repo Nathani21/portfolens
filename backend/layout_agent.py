@@ -6,8 +6,8 @@ checks every component before anything is drawn:
 
 - only the component types and properties listed in AI_COMPONENTS
 - every number comes from a binding to a path that exists in our data model;
-  any word containing a digit is removed from the AI's own labels, and any
-  sentence containing one from its summary
+  any word containing a digit is removed from the AI's own labels, and a
+  summary containing one is dropped
 - one component can't mix data from two holdings (no AAPL value beside MSFT)
 - the components form one tree under "content", with no loops
 - the screen shows at least one piece of portfolio data (an empty answer is useless)
@@ -24,7 +24,7 @@ import json
 import logging
 import re
 
-from agent import MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH, clean_text, holdings_text
+from agent import MAX_TITLE_LENGTH, clean_summary, clean_text, holdings_text
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,6 @@ MAX_WEIGHT = 4
 
 ID_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _WORD_WITH_DIGIT = re.compile(r"\S*\d\S*")
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _STOCK_PATH = re.compile(r"^/stocks/([^/]+)/")
 
 LAYOUTS = {"plan", "a2ui"}
@@ -92,22 +91,6 @@ def layout_from_env(value):
 def clean_label(text, max_length=MAX_LABEL_LENGTH):
     """AI-written text without markup and without any word that contains a digit."""
     return clean_text(_WORD_WITH_DIGIT.sub("", text), max_length)
-
-
-def clean_sentences(text, max_length):
-    """AI-written sentences without markup, leaving out every whole sentence that has a digit.
-
-    Deleting only the number would leave half a sentence, such as "starting with NVDA at".
-    """
-    kept = ""
-    for sentence in _SENTENCE_END.split(clean_text(text, len(text))):
-        if any(letter.isdigit() for letter in sentence):
-            continue
-        longer = f"{kept} {sentence}".strip()
-        if len(longer) > max_length:
-            break
-        kept = longer
-    return kept
 
 
 def _binding(value, allowed_paths, component_id, prop):
@@ -278,7 +261,7 @@ def parse_layout(text, allowed_paths):
     if not title:
         raise LayoutError("The AI's reply had no title.")
     summary = data.get("summary")
-    summary = clean_sentences(summary, MAX_SUMMARY_LENGTH) if isinstance(summary, str) else ""
+    summary = clean_summary(summary) if isinstance(summary, str) else ""
 
     raw = data.get("components")
     if not isinstance(raw, list) or not raw:
