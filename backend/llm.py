@@ -12,12 +12,13 @@ import http.client
 import json
 import os
 import re
-import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from urllib.parse import urlsplit
+
+from connection import OutOfTime, open_connection
 
 DEFAULT_TIMEOUT_MS = 21_000  # designing a screen takes free models up to about 20s
 MIN_TIMEOUT_MS = 1_000
@@ -88,60 +89,27 @@ class LLMError(Exception):
 def post_json(url, headers, body, timeout_s):
     """POST JSON and return the parsed reply. Raises LLMError with a safe message.
 
-    The whole call, from connecting to the last byte, ends by `timeout_s`: a
-    watchdog cuts the connection at the deadline, so no wait (headers, an error
-    body, chunk sizes, the body) can run past it, even if bytes keep trickling
-    in. Socket timeouts alone restart with every byte received.
+    The whole call, from looking up the address to the last byte, ends by
+    `timeout_s`, even if bytes keep trickling in (see connection.py).
 
     The key travels in a header, so it can't appear in the URL or in errors.
     """
-    parts = urlsplit(url)
-    connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    connection = connection_class(parts.hostname, parts.port, timeout=timeout_s)
+    too_slow = f"The AI service didn't answer within {timeout_s:g} seconds."
     deadline = time.monotonic() + timeout_s
-    expired = threading.Event()
-    # The socket, kept from right after connecting: with "Connection: close"
-    # the response takes it over and connection.sock becomes None.
-    opened = []
-
-    def cut_at_deadline():
-        """Watchdog: shutting the socket down makes any blocked read return at once."""
-        expired.set()
-        for sock in opened:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass  # already closed
-
-    watchdog = threading.Timer(timeout_s, cut_at_deadline)
-    watchdog.daemon = True
-    watchdog.start()
-    response = None
+    parts = urlsplit(url)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     try:
-        connection.connect()
-        opened.append(connection.sock)
-        # If the deadline passed while connecting, the watchdog found no socket
-        # to cut and won't fire again, so stop here instead of carrying on.
-        if expired.is_set():
-            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
-        path = parts.path or "/"
-        if parts.query:
-            path += "?" + parts.query
-        connection.request("POST", path, body=json.dumps(body).encode("utf-8"), headers=headers)
-        response = connection.getresponse()
-        status = response.status
-        raw = read_until(response, deadline, timeout_s)
+        with open_connection(url, timeout_s) as (connection, expired):
+            connection.request("POST", path, body=json.dumps(body).encode("utf-8"), headers=headers)
+            with connection.getresponse() as response:
+                status = response.status
+                raw = read_until(response, deadline, timeout_s)
+    except OutOfTime:
+        raise LLMError(too_slow) from None
     except (OSError, http.client.HTTPException) as error:
-        if expired.is_set():
-            raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.") from None
         raise LLMError(f"Could not reach the AI service: {error}") from None
-    finally:
-        watchdog.cancel()
-        if response is not None:
-            response.close()  # a "Connection: close" response owns the socket, not the connection
-        connection.close()
     if expired.is_set():  # the cut can look like a normal end of the reply
-        raise LLMError(f"The AI service didn't answer within {timeout_s:g} seconds.")
+        raise LLMError(too_slow)
     if status >= 400:
         detail = raw[:MAX_ERROR_DETAIL].decode("utf-8", "replace")
         raise LLMError(f"HTTP {status}: {detail}")
@@ -154,7 +122,7 @@ def post_json(url, headers, body, timeout_s):
 def read_until(response, deadline, timeout_s):
     """Read the whole body in pieces, stopping at `deadline` or MAX_REPLY_BYTES.
 
-    post_json's watchdog makes a blocked read return at the deadline; this
+    open_connection's watchdog makes a blocked read return at the deadline; this
     loop makes sure we then stop instead of starting another read.
     """
     chunks, size = [], 0
@@ -181,7 +149,7 @@ _CODE_FENCE = re.compile(r"^(`{3,})(?!`)[ \t]*[A-Za-z0-9_-]*[ \t]*\n?(.*?)\n?[ \
 
 # AI calls run on a few threads so the request can stop waiting at a hard
 # deadline (the frontend's proxy gives up after about 30s). A thread can't be
-# stopped from outside, so post_json's watchdog also ends the work itself at
+# stopped from outside, so open_connection also ends the work itself at
 # the deadline, freeing the thread. When every thread is busy, a new call
 # fails at once instead of queueing and wasting its whole deadline.
 MAX_AI_CALLS = 4

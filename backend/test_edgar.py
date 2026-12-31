@@ -387,11 +387,11 @@ def test_get_bytes_stops_a_slow_trickle_at_the_deadline(monkeypatch, start):
 
 
 def test_get_bytes_when_the_site_is_unreachable(monkeypatch):
-    def refuse(connection):
+    def refuse(*args, **kwargs):
         """Fail like a machine with no network."""
-        raise OSError("no network")
+        raise socket.gaierror("no network")
 
-    monkeypatch.setattr(edgar.http.client.HTTPSConnection, "connect", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
     with pytest.raises(ReportError, match="Could not reach"):
         get_bytes("https://www.sec.gov/", {})
 
@@ -461,8 +461,19 @@ def test_get_bytes_keeps_to_a_shorter_limit(monkeypatch):
             limits.append(seconds)
             super().__init__(seconds, action)
 
-    monkeypatch.setattr(edgar.threading, "Timer", Watchdog)
+    monkeypatch.setattr(threading, "Timer", Watchdog)
     for limit in (2, None):
         with pytest.raises(ReportError):
             get_bytes("http://127.0.0.1:9/", {}, limit)
     assert limits == [2, edgar.DOWNLOAD_TIMEOUT_S]
+
+
+def test_a_stuck_address_lookup_never_holds_up_the_queue(monkeypatch):
+    """Regression (#33): one stuck lookup kept the only reports worker busy."""
+    released = threading.Event()
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: released.wait(5) and [])
+    started = time.monotonic()
+    with pytest.raises(ReportError, match="too slow"):
+        get_bytes("https://www.sec.gov/", {}, 0.2)
+    assert time.monotonic() - started < 2
+    released.set()

@@ -18,7 +18,8 @@ reviews:
       instructions: >-
         Only main.py may import FastAPI. Every other module is pure logic: no web
         framework imports, no network calls unless it is a provider module
-        (prices.py for market data, llm.py for AI, edgar.py for SEC reports). Every
+        (prices.py for market data, llm.py for AI, edgar.py for SEC reports) or
+        connection.py, which opens connections for llm.py and edgar.py. Every
         function outside test files needs a docstring, and new logic needs tests
         in the same PR.
         API keys come from environment variables only and must never be logged,
