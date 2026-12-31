@@ -14,8 +14,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  // Link previews need full addresses. The pictures are the opengraph-image.png files.
+  metadataBase: new URL("https://portfolens-nathani.vercel.app"),
   title: "Portfolens",
-  description: "A stock portfolio dashboard drawn by A2UI",
+  description: "Ask about your stocks, and AI picks the view that answers your question",
+  // No title or description here: each page's own are used
+  openGraph: { type: "website", siteName: "Portfolens" },
+  twitter: { card: "summary_large_image" },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
