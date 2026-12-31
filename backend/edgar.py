@@ -10,7 +10,6 @@ import http.client
 import json
 import logging
 import re
-import socket
 import threading
 import time
 import zlib
@@ -19,6 +18,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+from connection import OutOfTime, open_connection
 from filings import Section, read_report
 from key_figures import KeyFigure, key_figures
 from prices import TTLCache
@@ -96,51 +96,23 @@ def contact_from_env(value):
 def get_bytes(url, headers, limit_s=None):
     """Download a file, unpacking gzip. Raises ReportError with a safe message.
 
-    READ_TIMEOUT_S restarts with every byte that arrives, so on its own it can't
-    stop a slow trickle. A watchdog (like the one in llm.py) cuts the connection
-    after `limit_s` (or DOWNLOAD_TIMEOUT_S), whatever it's waiting for: headers,
-    chunk sizes or data.
+    It ends within `limit_s` (or DOWNLOAD_TIMEOUT_S), whatever it's waiting for,
+    and each single wait within READ_TIMEOUT_S (see connection.py).
     """
     limit_s = DOWNLOAD_TIMEOUT_S if limit_s is None else limit_s
-    parts = urlsplit(url)
-    connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    connection = connection_class(parts.hostname, parts.port, timeout=min(READ_TIMEOUT_S, limit_s))
-    expired = threading.Event()
-    opened = []  # the socket; connection.sock can become None once the reply starts
-
-    def cut_at_deadline():
-        """Watchdog: shutting the socket down makes any blocked read return at once."""
-        expired.set()
-        for sock in opened:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass  # already closed
-
-    watchdog = threading.Timer(limit_s, cut_at_deadline)
-    watchdog.daemon = True
-    watchdog.start()
-    response = None
+    path = urlsplit(url).path or "/"
     try:
-        connection.connect()
-        opened.append(connection.sock)
-        if expired.is_set():  # it ran out while connecting, when there was nothing to cut yet
-            raise ReportError(TOO_SLOW)
-        connection.request("GET", parts.path or "/", headers={**headers, "Accept-Encoding": "gzip"})
-        response = connection.getresponse()
-        if response.status != 200:
-            logger.warning("SEC request failed: HTTP %s for %s", response.status, url)
-            raise _status_error(response.status)
-        return _read_body(response, expired)
+        with open_connection(url, limit_s, READ_TIMEOUT_S) as (connection, expired):
+            connection.request("GET", path, headers={**headers, "Accept-Encoding": "gzip"})
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    logger.warning("SEC request failed: HTTP %s for %s", response.status, url)
+                    raise _status_error(response.status)
+                return _read_body(response, expired)
     except (OSError, http.client.HTTPException, zlib.error) as error:  # timeouts are OSErrors
         logger.warning("SEC request failed: %s for %s", type(error).__name__, url)
-        message = TOO_SLOW if expired.is_set() else "Could not reach the SEC's website. Try again later."
-        raise ReportError(message) from None
-    finally:
-        watchdog.cancel()
-        if response is not None:
-            response.close()  # a "Connection: close" reply owns the socket, not the connection
-        connection.close()
+        out_of_time = isinstance(error, OutOfTime)
+        raise ReportError(TOO_SLOW if out_of_time else "Could not reach the SEC's website. Try again later.") from None
 
 
 def _status_error(status):
