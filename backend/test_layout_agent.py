@@ -135,9 +135,9 @@ def test_digits_removed_from_title_summary_and_labels():
         {"id": "t", "component": "SectionTitle", "text": "Top 3 movers"},
         VALUE,
     ]
-    title, summary, components = parse(layout, title="Up 5% today", summary="Apple rose 2%.")
+    title, summary, components = parse(layout, title="Up 5% today", summary="Apple led today, starting at 2%.")
     assert title == "Up today"
-    assert summary == "Apple rose"
+    assert summary == ""  # not "Apple led today, starting at"
     assert components[1]["text"] == "Top movers"
 
 

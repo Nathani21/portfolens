@@ -6,7 +6,8 @@ checks every component before anything is drawn:
 
 - only the component types and properties listed in AI_COMPONENTS
 - every number comes from a binding to a path that exists in our data model;
-  any word containing a digit is removed from the AI's own text
+  any word containing a digit is removed from the AI's own labels, and a
+  summary containing one is dropped
 - one component can't mix data from two holdings (no AAPL value beside MSFT)
 - the components form one tree under "content", with no loops
 - the screen shows at least one piece of portfolio data (an empty answer is useless)
@@ -23,7 +24,7 @@ import json
 import logging
 import re
 
-from agent import MAX_SUMMARY_LENGTH, MAX_TITLE_LENGTH, clean_text, holdings_text
+from agent import MAX_TITLE_LENGTH, clean_summary, clean_text, holdings_text
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +261,7 @@ def parse_layout(text, allowed_paths):
     if not title:
         raise LayoutError("The AI's reply had no title.")
     summary = data.get("summary")
-    summary = clean_label(summary, MAX_SUMMARY_LENGTH) if isinstance(summary, str) else ""
+    summary = clean_summary(summary) if isinstance(summary, str) else ""
 
     raw = data.get("components")
     if not isinstance(raw, list) or not raw:
@@ -280,7 +281,7 @@ def build_layout_prompt(question, positions, allowed_paths):
     totals = sorted(p for p in allowed_paths if p.startswith("/totals/"))
     stock_fields = sorted({p.rsplit("/", 1)[1] for p in allowed_paths if p.startswith("/stocks/")})
     return f"""You design one screen of a stock portfolio dashboard that answers the user's question.
-Reply with JSON: a short "title", a one-sentence "summary", and "components".
+Reply with JSON: a short "title", a one-sentence "summary" in words, and "components".
 
 Components form a tree. The top one must have "id": "{CONTENT_ID}" (usually a Column).
 Every other component must be a child of exactly one component. Ids use letters,
@@ -298,7 +299,8 @@ Component types and their properties:
 - HoldingRow: one holding; bind "ticker", "shares", "points" (sparkline), "sparkTrend", "value",
   "change", "changeTrend", "share", "sharePct" to the same holding's fields
 
-Numbers: never write a number yourself. Words with digits are deleted. Every number
+Numbers: never write a number yourself. Words with digits are deleted, and so is a
+summary with digits. Say "NVDA is well ahead", not how far ahead. Every number
 must be a binding: {{"@path": "/totals/value"}} or {{"@path": "/stocks/AAPL/value"}}.
 Total paths: {", ".join(totals)}
 Each holding has: {", ".join(f"/stocks/TICKER/{f}" for f in stock_fields)}
